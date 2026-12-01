@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Historical OWASP ZAP scan reports (zap-reports/) are no longer tracked (see .gitignore) but still exist in git history. They contain scanned URLs like 'api:8000' that match the generic-api-key rule - not real secrets."
+paths = [
+  '''zap-reports/.*''',
+]

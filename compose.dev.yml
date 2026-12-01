@@ -17,20 +17,12 @@ services:
     ports:
       - "${API_PORT:-8000}:8000"
     command: ["sh", "-c", "uv sync --locked && uv run fastapi dev main.py --host 0.0.0.0 --port 8000"]
-  nginx-tls:
-    environment:
-      GENERATE_DEV_CERT: "true"
-    volumes:
-      # The local certificate is stored here and is ignored by Git.
-      - ./nginx/certs:/etc/nginx/certs:rw
-      - dev_cloudflared_ca:/etc/nginx/cloudflared-ca:rw
   cloudflared:
     command: >
       tunnel --no-autoupdate --url https://nginx-tls:443
       --origin-server-name localhost
       --origin-ca-pool /etc/cloudflared/ca/local_cert.pem
     volumes:
-      - dev_cloudflared_ca:/etc/cloudflared/ca:ro
-
-volumes:
-  dev_cloudflared_ca:
+      # Trusts the same locally-generated cert nginx-tls serves - see
+      # scripts/generate-dev-cert.sh.
+      - ./nginx/certs/local_cert.pem:/etc/cloudflared/ca/local_cert.pem:ro
