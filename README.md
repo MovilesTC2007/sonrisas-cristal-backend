@@ -1,44 +1,174 @@
+# Sonrisas de Cristal — Backend
+
+[![tests](https://github.com/MovilesTC2007/sonrisas-cristal-backend/actions/workflows/tests.yml/badge.svg)](https://github.com/MovilesTC2007/sonrisas-cristal-backend/actions/workflows/tests.yml)
+[![linter](https://github.com/MovilesTC2007/sonrisas-cristal-backend/actions/workflows/linter.yml/badge.svg)](https://github.com/MovilesTC2007/sonrisas-cristal-backend/actions/workflows/linter.yml)
+[![security](https://github.com/MovilesTC2007/sonrisas-cristal-backend/actions/workflows/security.yml/badge.svg)](https://github.com/MovilesTC2007/sonrisas-cristal-backend/actions/workflows/security.yml)
+[![db](https://github.com/MovilesTC2007/sonrisas-cristal-backend/actions/workflows/db.yml/badge.svg)](https://github.com/MovilesTC2007/sonrisas-cristal-backend/actions/workflows/db.yml)
+
+API backend for Sonrisas de Cristal, daycare organization. It powers the
+[Sonrisas Asistencias (Android)](https://github.com/MovilesTC2007/sonrisas-asistencia-android):
+authentication, invitations/onboarding, shift scheduling, attendance,
+leave/vacation requests, and personnel history.
+
+**New to this repo?** Setup, running the stack, accessing each service,
+tests, and troubleshooting all live in **[DEVELOPMENT.md](DEVELOPMENT.md)**.
+This README covers what the system is and why it's built the way it is.
+
+## Table of contents
+
+- [Architecture](#architecture)
+- [Technical decisions](#technical-decisions-the-why-not-just-the-what)
+- [Screenshots](#screenshots)
+- [CI/CD](#cicd--whats-there-and-whats-not)
+- [Tech stack](#tech-stack)
+
 ## About
 
-This system integrates the deployment and infrastructure supporting the mobile application [SonrisasDeCristal](https://github.com/MovilesTC2007/sonrisas-asistencia-android).
+This project began as a coursework assignment — TC2007B. And
+evolved into a security-focused engineering exercise: a substantial part
+of the work here is reviewing and remediating access-control and
+infrastructure issues rather than adding new features. 
 
-The system reinforces heavily the cibersecurity, observability, CI/CD and deployment.
+Built for Fundación Estancias Infantiles Sonrisas de Cristal A.C.
 
-## Run locally
-Copy `.env.example` to `.env` and replace the placeholder values before starting.
-The API connects with `API_DB_USER`, not the PostgreSQL administrator account.
-Store the password pepper in the file configured by `PASSWORD_PEPPER_FILE`, not
-in `.env`. Keep this file private and stable; changing the pepper prevents
-existing users from authenticating. Compose mounts the file read-only, but it
-remains unencrypted on the host, so restrict access to the file and its backups.
-The API image runs as a non-root user. Compose also applies read-only root
-filesystems, reduced capabilities, and per-service CPU and memory limits; tune
-those limits to the deployment server's capacity.
+## Architecture
 
-Development settings are opt-in: the file `compose.dev.yml` is not loaded by
-plain `docker compose up`. Include it explicitly to enable the source mount and
-FastAPI development server. Nginx creates a self-signed certificate for local
-use; browsers will warn that it is not publicly trusted. The development file
-also publishes the API and database ports; do not use it for server deployment.
-Cloudflared verifies the Nginx certificate. For deployment, set
-`CLOUDFLARED_ORIGIN_SERVER_NAME` to a hostname present in the certificate and
-use a certificate issued by a trusted CA. Local development explicitly trusts
-the public self-signed certificate; it does not disable TLS verification.
+```mermaid
+flowchart TD
+    android[Android app]
+    browser[Browser / curl / requests/*.http]
 
-```powershell
-# Create a private pepper file once; keep its value for future deployments.
-New-Item -ItemType Directory -Force secrets | Out-Null
-$bytes = New-Object byte[] 32
-$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-$rng.GetBytes($bytes)
-[Convert]::ToBase64String($bytes) | Set-Content -NoNewline secrets/password_pepper
+    subgraph internet[" "]
+        android
+        browser
+    end
 
-# Local development: starts the API, database, and Nginx with a local certificate.
-docker compose -f compose.yml -f compose.dev.yml up --build db api nginx-tls
+    cf[Cloudflare Tunnel]
+    nginx[Nginx<br/>TLS termination, security headers, rate limiting]
+    api[FastAPI<br/>ABAC via Oso/Polar]
+    db[(PostgreSQL)]
+    pgexp[postgres-exporter]
+    prom[Prometheus]
+    graf[Grafana]
+    zap[OWASP ZAP<br/>opt-in, --profile security]
+
+    android -->|HTTPS| cf
+    browser -->|HTTPS, dev only| nginx
+    cf --> nginx
+    nginx -->|proxy_pass, two rate-limit zones| api
+    api -->|connection pool| db
+    pgexp --> db
+    prom -->|scrapes /metrics| api
+    prom -->|scrapes| pgexp
+    graf -->|queries| prom
+    zap -.->|active scan, manual run| api
 ```
 
-## Tech Stack
-- Docker
-- FastAPI
-- Postgres
-- Grafana & Prometheus
+Nothing except Nginx is reachable from outside the Docker network:
+`db` and `api` don't publish ports in the production Compose file, only in
+the local-development override. Every service communicates by Docker
+Compose service name over an internal bridge network.
+
+## Technical decisions (the "why", not just the "what")
+
+**Access control is ABAC, not a pile of `if role == "director"` checks.**
+There are three roles — director, encargado (daycare supervisor), and
+staff — and the rules governing who can see or edit what live in one
+place, `api/policy.polar`, evaluated by [Oso](https://www.osohq.com/).
+Every endpoint loads the real resource from the database first and then
+asks the policy whether the request is allowed, instead of trusting
+anything the client claims about ownership. This is the area that received
+the most review — see the BOLA findings in the hardening doc for what used
+to go wrong here.
+
+**JWTs, but logout actually works.** Sessions are JWTs signed with a key
+that's validated for length at startup, so the API never silently runs
+with a weak key. Logging out writes the token's `jti` to a small
+`revoked_token` table instead of an in-memory blacklist, so revocation
+survives an API restart and works across multiple workers. Passwords are
+hashed with bcrypt plus an HMAC pepper mounted as a Docker secret file
+rather than an environment variable — secret files don't show up in
+`docker inspect`, environment variables do.
+
+Known limitation: access tokens are only valid for 30 minutes
+(`ACCESS_TOKEN_EXPIRE_MINUTES`) and there's no refresh token yet, so
+clients currently have to re-authenticate on expiry rather than renewing
+silently. A short-lived access / longer-lived refresh pair is the planned
+fix.
+
+**The API doesn't connect to Postgres as the superuser.** A dedicated
+`API_DB_USER` role, created by `04-api-role.sql`, has only
+`SELECT/INSERT/UPDATE/DELETE` on the application's own tables. If a SQL
+injection bug ever surfaces, this is the difference between "some rows
+leaked" and "the database is gone."
+
+**Rate limiting happens twice, by design.** Nginx defines two `limit_req`
+zones — a loose one for general traffic and a strict one specifically on
+`/auth/login` and `/invitations/redeem`. FastAPI's `slowapi` enforces the
+same limits independently on those routes. The redundancy is intentional:
+if Nginx is ever misconfigured, bypassed, or the API is reached directly
+on a development port, a second layer still protects login.
+
+**Containers run as non-root, read-only, with capabilities dropped.**
+Every service in `compose.yml` sets `cap_drop: ALL` and re-adds only the
+specific capability it needs (e.g. Nginx needs `NET_BIND_SERVICE` to bind
+port 443). The API container doesn't even own its own source files — they
+remain root-owned so a compromised process can't rewrite its own code even
+if `read_only` were ever disabled by mistake.
+
+**Prometheus and Grafana provide real visibility**, not just logs. The API
+exposes `/metrics`, Postgres is scraped through `postgres-exporter`, and
+Grafana sits on top of Prometheus. See the screenshot below.
+
+**Public access goes through a Cloudflare Tunnel**, not an open port on
+whatever host this runs on. `cloudflared` opens an outbound connection to
+Cloudflare and receives a URL in return — no inbound firewall rule is
+required.
+
+## Screenshots
+
+**Swagger / API docs** (`/docs`)
+
+`[ screenshot pending ]`
+
+**Grafana dashboard**
+
+`[ screenshot pending ]`
+
+## CI/CD — what's there and what's not
+
+Four GitHub Actions workflows run on every push and pull request:
+`linter.yml` (ruff), `tests.yml` (the pytest policy suite — 69 cases
+against Oso directly, no database required), `db.yml` (brings up just the
+`db` container and confirms it reports healthy), and `security.yml`
+(`pip-audit` against locked production dependencies, plus a Gitleaks scan
+of the full git history).
+
+Known gaps, documented rather than hidden:
+
+- All workflows run on a **self-hosted runner** and trigger on
+  `pull_request` with no restriction on where the PR originates. On
+  GitHub-hosted runners that's standard practice; on a self-hosted runner
+  it means a pull request from an untrusted source could execute arbitrary
+  code on that machine. The practical risk is low for a small academic
+  repository, but it's not a pattern to carry into anything that matters.
+- `linter.yml` and `tests.yml` install `uv` via `curl | sh`, unpinned. This
+  works reliably but isn't ideal supply-chain hygiene — there's no hash
+  verification of what that script downloads and executes.
+- The test suite covers the authorization policy only. There is no
+  integration test that spins up Postgres and the API together and
+  exercises real HTTP endpoints — rate limiting, the invitation flow, and
+  database role separation were all verified by hand against a running
+  stack, not by an automated test that would catch a future regression.
+
+## Tech stack
+
+Docker Compose · FastAPI · PostgreSQL · [Oso/Polar](https://www.osohq.com/)
+for authorization · Nginx · Cloudflare Tunnel · Prometheus + Grafana ·
+OWASP ZAP for scanning · [`uv`](https://docs.astral.sh/uv/) for Python
+dependency management.
+
+---
+
+Setup instructions, running the stack locally, and troubleshooting live in
+**[DEVELOPMENT.md](DEVELOPMENT.md)**.
