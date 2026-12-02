@@ -91,6 +91,8 @@ docker compose -f compose.yml -f compose.dev.yml up --build -d
 Always pass **both** `-f` flags together. `compose.dev.yml` is an override
 file, not a standalone one - Compose will error on `cloudflared` or
 mis-mount the certs if you pass only one or the other.
+The dev override forces HTTP/2 for Cloudflare Tunnel, so it works on
+networks that block outbound QUIC/UDP.
 
 **Full stack, production-shaped** - no bind mounts, no published DB/API
 ports, cloudflared expects a real CA-signed cert (so the tunnel won't

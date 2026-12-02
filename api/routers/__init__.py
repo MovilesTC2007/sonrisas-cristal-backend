@@ -9,6 +9,7 @@ from routers import (
     reports,
     requests,
     shifts,
+    transfers,
     users,
 )
 
@@ -22,6 +23,7 @@ ALL_ROUTERS = [
     users.router,
     requests.router,
     shifts.router,
+    transfers.router,
     attendance.router,
     history.router,
     reports.router,

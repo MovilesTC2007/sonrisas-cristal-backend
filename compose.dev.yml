@@ -19,7 +19,7 @@ services:
     command: ["sh", "-c", "uv sync --locked && uv run fastapi dev main.py --host 0.0.0.0 --port 8000"]
   cloudflared:
     command: >
-      tunnel --no-autoupdate --url https://nginx-tls:443
+      tunnel --no-autoupdate --protocol http2 --url https://nginx-tls:443
       --origin-server-name localhost
       --origin-ca-pool /etc/cloudflared/ca/local_cert.pem
     volumes:

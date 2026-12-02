@@ -2,7 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends
 
-from db import one
+from db import many, one
 from security import get_current_user
 
 router = APIRouter(tags=["catalog"], dependencies=[Depends(get_current_user)])
@@ -16,3 +16,8 @@ def get_role(role_id: UUID):
 @router.get("/positions/{position_id}")
 def get_position(position_id: UUID):
     return one("get_position_description", position_id)
+
+
+@router.get("/positions")
+def get_positions():
+    return many("get_positions")

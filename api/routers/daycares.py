@@ -17,9 +17,9 @@ def load_daycare(daycare_id: UUID) -> DaycareResource:
 
 @router.get("")
 def list_daycares(requester: RequesterDep):
-    # Lista global de estancias (pantalla de Direccion). Accion org-wide,
-    # no acotada a una estancia, por eso el recurso es el propio requester.
     authorize(requester, "list_daycares", requester)
+    if requester.role == "encargado":
+        return many("get_transfer_daycares")
     return many("get_all_daycares")
 
 
@@ -51,7 +51,7 @@ def daycare_personnel(daycare_id: UUID, requester: RequesterDep):
 
 @router.get("/{daycare_id}/areas")
 def daycare_areas(daycare_id: UUID, requester: RequesterDep):
-    authorize(requester, "get_daycare_information", load_daycare(daycare_id))
+    authorize(requester, "get_transfer_destination_areas", load_daycare(daycare_id))
     return many("get_daycare_areas", daycare_id)
 
 
@@ -65,6 +65,11 @@ def daycare_history(daycare_id: UUID, requester: RequesterDep):
 def daycare_shifts_on_day(daycare_id: UUID, day: Annotated[date, Query(alias="date")], requester: RequesterDep):
     authorize(requester, "get_daycare_information", load_daycare(daycare_id))
     return many("get_users_in_day_by_daycare", daycare_id, day)
+
+@router.get("/{daycare_id}/dashboard")
+def daycare_dashboard(daycare_id: UUID, day: Annotated[date, Query(alias="date")], requester: RequesterDep):
+    authorize(requester, "get_daycare_information", load_daycare(daycare_id))
+    return many("get_daycare_dashboard_staffing", daycare_id, day)
 
 
 @router.get("/{daycare_id}/shifts/at")

@@ -111,6 +111,14 @@ LANGUAGE sql AS $$
     SELECT description FROM positions WHERE position_id = p_position_id;
 $$;
 
+CREATE OR REPLACE FUNCTION get_positions()
+RETURNS TABLE (position_id UUID, description TEXT)
+LANGUAGE sql AS $$
+    SELECT p.position_id, p.description
+    FROM positions p
+    ORDER BY p.description;
+$$;
+
 
 -- DAYCARE
 
@@ -136,6 +144,15 @@ LANGUAGE sql AS $$
     SELECT d.daycare_id, d.name, d.address, d.latitude, d.longitude, d.geofence_radius_meters,
            COALESCE((SELECT SUM(a.minimum_active_staff) FROM area a WHERE a.daycare_id = d.daycare_id), 0)::INT,
            (SELECT COUNT(*) FROM users u WHERE u.daycare_id = d.daycare_id AND u.is_active = TRUE)::INT
+    FROM daycare d
+    ORDER BY d.name;
+$$;
+
+-- Minimal catalog used by encargados to choose a transfer destination.
+CREATE OR REPLACE FUNCTION get_transfer_daycares()
+RETURNS TABLE (daycare_id UUID, name TEXT)
+LANGUAGE sql AS $$
+    SELECT d.daycare_id, d.name
     FROM daycare d
     ORDER BY d.name;
 $$;
@@ -268,6 +285,110 @@ LANGUAGE sql AS $$
     RETURNING user_id;
 $$;
 
+-- Move active staff, their current/future shifts, and the audit record atomically.
+CREATE OR REPLACE FUNCTION transfer_personnel(
+    p_user_id UUID,
+    p_source_daycare_id UUID,
+    p_destination_daycare_id UUID,
+    p_destination_area_id UUID,
+    p_changed_by UUID
+)
+RETURNS TABLE (user_id UUID, daycare_id UUID)
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_role TEXT;
+    v_source_daycare_id UUID;
+    v_source_name TEXT;
+    v_destination_name TEXT;
+    v_area_daycare_id UUID;
+BEGIN
+    SELECT r.description, u.daycare_id
+    INTO v_role, v_source_daycare_id
+    FROM users u
+    JOIN roles r ON r.role_id = u.role_id
+    WHERE u.user_id = p_user_id AND u.is_active = TRUE
+    FOR UPDATE OF u;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Personal activo no encontrado';
+    END IF;
+    IF v_role <> 'staff' THEN
+        RAISE EXCEPTION 'Solo se puede trasladar personal con rol staff';
+    END IF;
+    IF v_source_daycare_id <> p_source_daycare_id THEN
+        RAISE EXCEPTION 'La estancia actual del personal cambió; vuelve a intentarlo';
+    END IF;
+    IF p_source_daycare_id = p_destination_daycare_id THEN
+        RAISE EXCEPTION 'La estancia de destino debe ser diferente';
+    END IF;
+
+    SELECT d.name INTO v_source_name
+    FROM daycare d
+    WHERE d.daycare_id = p_source_daycare_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Estancia de origen no encontrada';
+    END IF;
+
+    SELECT d.name INTO v_destination_name
+    FROM daycare d
+    WHERE d.daycare_id = p_destination_daycare_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Estancia de destino no encontrada';
+    END IF;
+
+    SELECT a.daycare_id INTO v_area_daycare_id
+    FROM area a
+    WHERE a.area_id = p_destination_area_id;
+    IF NOT FOUND OR v_area_daycare_id <> p_destination_daycare_id THEN
+        RAISE EXCEPTION 'El área no pertenece a la estancia de destino';
+    END IF;
+
+    INSERT INTO shift (
+        user_id, area_id, entry_hour, exit_hour, workday,
+        valid_from, valid_until, is_active, request_id
+    )
+    SELECT
+        s.user_id, p_destination_area_id, s.entry_hour, s.exit_hour, s.workday,
+        GREATEST(COALESCE(s.valid_from, CURRENT_DATE), CURRENT_DATE),
+        s.valid_until, s.is_active, s.request_id
+    FROM shift s
+    JOIN area a ON a.area_id = s.area_id
+    WHERE s.user_id = p_user_id
+      AND a.daycare_id = p_source_daycare_id
+      AND s.is_active = TRUE
+      AND (s.valid_until IS NULL OR s.valid_until >= CURRENT_DATE);
+
+    UPDATE shift s
+    SET valid_until = CASE
+            WHEN s.valid_from IS NULL OR s.valid_from < CURRENT_DATE THEN CURRENT_DATE - 1
+            ELSE s.valid_until
+        END,
+        is_active = FALSE,
+        updated_at = now()
+    FROM area a
+    WHERE s.area_id = a.area_id
+      AND s.user_id = p_user_id
+      AND a.daycare_id = p_source_daycare_id
+      AND s.is_active = TRUE
+      AND (s.valid_until IS NULL OR s.valid_until >= CURRENT_DATE);
+
+    UPDATE users
+    SET daycare_id = p_destination_daycare_id, updated_at = now()
+    WHERE users.user_id = p_user_id;
+
+    INSERT INTO personnel_history (user_id, action, action_date, notes, changed_by)
+    VALUES (
+        p_user_id,
+        'Transferred',
+        CURRENT_DATE,
+        format('Transferencia de %s a %s (área destino %s)', v_source_name, v_destination_name, p_destination_area_id),
+        p_changed_by
+    );
+
+    RETURN QUERY SELECT p_user_id, p_destination_daycare_id;
+END;
+$$;
+
 
 -- REQUESTS
 
@@ -356,6 +477,40 @@ LANGUAGE sql AS $$
       AND (s.valid_until IS NULL OR s.valid_until >= p_date);
 $$;
 
+CREATE OR REPLACE FUNCTION get_daycare_dashboard_staffing(p_daycare_id UUID, p_date DATE)
+RETURNS TABLE (
+    area_id UUID,
+    area_name TEXT,
+    minimum_active_staff INT,
+    user_id UUID,
+    user_name TEXT,
+    user_lastname TEXT,
+    entry_hour TIME,
+    check_in TIMESTAMPTZ,
+    attendance_status status_of_attendance
+)
+LANGUAGE sql STABLE AS $$
+    SELECT a.area_id, a.name, a.minimum_active_staff,
+           scheduled.user_id, scheduled.name, scheduled.lastname,
+           scheduled.entry_hour, att.check_in, att.status
+    FROM area a
+    LEFT JOIN (
+        SELECT s.shift_id, s.area_id, u.user_id, u.name, u.lastname, s.entry_hour
+        FROM shift s
+        JOIN users u ON u.user_id = s.user_id AND u.is_active
+        JOIN roles r ON r.role_id = u.role_id AND lower(r.description) = 'staff'
+        WHERE s.is_active
+          AND s.workday = EXTRACT(DOW FROM p_date)::smallint
+          AND (s.valid_from IS NULL OR s.valid_from <= p_date)
+          AND (s.valid_until IS NULL OR s.valid_until >= p_date)
+    ) scheduled ON scheduled.area_id = a.area_id
+    LEFT JOIN attendance att
+        ON att.shift_id = scheduled.shift_id
+       AND att.attendance_date = p_date
+    WHERE a.daycare_id = p_daycare_id
+    ORDER BY a.name, scheduled.name, scheduled.lastname;
+$$;
+
 
 -- ATTENDANCE
 
@@ -364,6 +519,24 @@ CREATE OR REPLACE FUNCTION get_user_attendances(p_user_id UUID)
 RETURNS TABLE (attendance_id UUID)
 LANGUAGE sql AS $$
     SELECT a.attendance_id FROM attendance a WHERE a.user_id = p_user_id ORDER BY a.attendance_date DESC;
+$$;
+
+CREATE OR REPLACE FUNCTION get_attendance_by_id(p_attendance_id UUID)
+RETURNS TABLE (
+    attendance_id UUID,
+    user_id UUID,
+    shift_id UUID,
+    attendance_date DATE,
+    check_in TIMESTAMPTZ,
+    check_out TIMESTAMPTZ,
+    status status_of_attendance,
+    notes TEXT
+)
+LANGUAGE sql AS $$
+    SELECT a.attendance_id, a.user_id, a.shift_id, a.attendance_date,
+           a.check_in, a.check_out, a.status, a.notes
+    FROM attendance a
+    WHERE a.attendance_id = p_attendance_id;
 $$;
 
 -- register an attendance

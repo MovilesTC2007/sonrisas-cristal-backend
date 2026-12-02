@@ -23,6 +23,12 @@ def create_attendance(b: AttendanceIn, requester: RequesterDep):
     )
 
 
+@router.get("/{attendance_id}")
+def get_attendance(attendance_id: UUID, requester: RequesterDep):
+    authorize(requester, "update_attendance", load_attendance(attendance_id))
+    return one("get_attendance_by_id", attendance_id)
+
+
 @router.put("/{attendance_id}")
 def update_attendance(attendance_id: UUID, b: AttendanceUpdate, requester: RequesterDep):
     authorize(requester, "update_attendance", load_attendance(attendance_id))
