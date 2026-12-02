@@ -279,7 +279,7 @@ INSERT INTO tmp_dc (pin, name, address) VALUES
     (14, 'Estancia Infantil Cedi Ollin', 'San Martín Caballero 76, Ejido de San Francisco Tepojaco, 54745 Cuautitlán Izcalli, Méx.'),
     (15, 'Jardin de niños y guarderia mi pequeño mundo', 'Coatl 70, Cd Amanecer, 55267 Ecatepec de Morelos, Méx.'),
     (16, 'Estancia Infantil Amanecer', 'San Luis Potosí (dirección no registrada)'),
-    (17, 'Estancia Infantil Mi Pequeño Hogar', 'San Luis Potosí (dirección no registrada)'),
+    (17, 'Estancia Infantil Mi Pequeño Hogar 1', 'San Luis Potosí (dirección no registrada)'),
     (18, 'Estancia infantil Mis Amores', 'San Luis Potosí (dirección no registrada)'),
     (19, 'Alebrijes Pedro Linares Preescolar y Guardería', 'San Luis Potosí (dirección no registrada)'),
     (20, 'Estancia Infantil Perlita', 'San Luis Potosí (dirección no registrada)'),
@@ -291,7 +291,7 @@ INSERT INTO tmp_dc (pin, name, address) VALUES
     (26, 'EL RINCON DE LOS NIÑOS', 'Colima (dirección no registrada)'),
     (27, 'CAI PASITOS', 'San Luis Potosí (dirección no registrada)'),
     (28, 'Centro de Atención Infantil Alebrijes Pedro Linares(Estancia infantil y Preescolar)', 'San Luis Potosí (dirección no registrada)'),
-    (29, 'Estancia Infantil Mi Pequeño Hogar', 'San Luis Potosí (dirección no registrada)'),
+    (29, 'Estancia Infantil Mi Pequeño Hogar 2', 'San Luis Potosí (dirección no registrada)'),
     (30, 'Centro de Atención infantil Jugando a Aprender', 'Michoacán (dirección no registrada)'),
     (31, 'Pequeñitos Mi escuelita', 'Herradura Tahiti 1956, Fracc. Magallanes, Lomas de Magallanes, 39680 Acapulco de Juárez, Gro.'),
     (32, 'Estancia Infantil "Garabatos"', 'Av. Gral. Maximiliano Gamez 3160, Ruiz Cortines, 80190 Culiacán Rosales, Sin.'),
@@ -1849,3 +1849,148 @@ COMMIT;
 --   SELECT count(*) FROM users;     -- +1380
 --   SELECT count(*) FROM area;      -- +460
 --   SELECT count(*) FROM shift;     -- +3025 por dia * ... (ver reporte)
+
+
+BEGIN;
+
+-- ---------------------------------------------------------------------
+-- 1) ASISTENCIAS de los ultimos 30 dias (incluido hoy)
+--    Cada estancia tiene su propio "nivel de puntualidad" (60%-90% a tiempo),
+--    asi el ranking y las estadisticas por estancia NO salen todas iguales.
+--    Retardos: menor = 6-14 min, mayor = 16-28 min (umbrales de la estancia:
+--    low_delay=5, medium_delay=15, absence=30).
+--    Hoy solo se registra lo que ya "paso" a esta hora.
+-- ---------------------------------------------------------------------
+WITH today AS (
+    SELECT (now() AT TIME ZONE 'America/Mexico_City')::date AS d
+),
+days AS (
+    SELECT today.d - n AS d FROM today, generate_series(0, 29) AS n
+),
+base AS (
+    SELECT s.user_id, s.shift_id, s.entry_hour, s.exit_hour, days.d,
+           (hashtext(s.user_id::text || days.d::text)       & 2147483647) % 100 AS r,
+           (hashtext(s.user_id::text || days.d::text || 'x') & 2147483647) % 100 AS r2,
+           60 + (hashtext(a.daycare_id::text) & 2147483647) % 31                AS q
+    FROM days
+    JOIN shift s ON s.workday = EXTRACT(DOW FROM days.d)::smallint
+                AND s.is_active
+                AND s.valid_from <= days.d
+                AND (s.valid_until IS NULL OR s.valid_until >= days.d)
+    JOIN users u ON u.user_id = s.user_id AND u.is_active
+    JOIN area  a ON a.area_id = s.area_id
+),
+typed AS (
+    SELECT base.*,
+           CASE WHEN r < q                         THEN 'Attended'
+                WHEN r < q + (100 - q) * 60 / 100  THEN 'Late'
+                WHEN r < q + (100 - q) * 85 / 100  THEN 'Absent'
+                ELSE 'Left Early' END::status_of_attendance AS status
+    FROM base
+),
+timed AS (
+    SELECT typed.*,
+           CASE status
+               WHEN 'Attended'   THEN -(r2 % 6)
+               WHEN 'Late'       THEN CASE WHEN r2 < 55 THEN 6 + r2 % 9 ELSE 16 + r2 % 13 END
+               WHEN 'Left Early' THEN -(r2 % 4)
+               ELSE 0 END AS offset_min
+    FROM typed
+)
+INSERT INTO attendance (user_id, shift_id, attendance_date, check_in, check_out, status, notes, registered_by, uuid)
+SELECT t.user_id, t.shift_id, t.d,
+       CASE WHEN t.status = 'Absent' THEN NULL
+            ELSE ((t.d + t.entry_hour) AT TIME ZONE 'America/Mexico_City')
+                 + make_interval(mins => t.offset_min) END,
+       CASE WHEN t.status = 'Absent' OR t.d = (SELECT d FROM today) THEN NULL
+            ELSE ((t.d + t.exit_hour) AT TIME ZONE 'America/Mexico_City')
+                 + make_interval(mins => CASE WHEN t.status = 'Left Early' THEN -30
+                                              ELSE (t.r % 10) - 3 END) END,
+       t.status,
+       CASE t.status
+           WHEN 'Late'       THEN CASE WHEN t.r % 2 = 0 THEN 'Tráfico' END
+           WHEN 'Absent'     THEN CASE WHEN t.r % 2 = 0 THEN 'Enfermedad, justificada' ELSE 'Sin aviso' END
+           WHEN 'Left Early' THEN 'Salida anticipada'
+       END,
+       t.user_id, gen_random_uuid()::text
+FROM timed t
+WHERE t.d < (SELECT d FROM today)
+   OR (t.status <> 'Absent'
+       AND ((t.d + t.entry_hour) AT TIME ZONE 'America/Mexico_City')
+           + make_interval(mins => t.offset_min) <= now())
+   OR (t.status = 'Absent'
+       AND ((t.d + t.entry_hour) AT TIME ZONE 'America/Mexico_City')
+           + interval '60 minutes' <= now())
+ON CONFLICT DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- 2) SOLICITUDES con variedad (aprobadas, rechazadas, pendientes)
+--    Las resuelve el encargado de la misma estancia. Si la estancia no
+--    tiene encargado, solo se crean las pendientes.
+-- ---------------------------------------------------------------------
+INSERT INTO requests (user_id, type, status, request_date, resolved_at, resolved_by, notes)
+SELECT p.user_id, v.type::types_of_requests, v.status::status_of_requests,
+       now() - make_interval(days => v.days_ago),
+       CASE WHEN v.status = 'Pending' THEN NULL
+            ELSE now() - make_interval(days => v.days_ago - 1) END,
+       CASE WHEN v.status = 'Pending' THEN NULL ELSE p.boss_id END,
+       v.notes
+FROM (
+    SELECT u.user_id,
+           row_number() OVER (PARTITION BY u.daycare_id ORDER BY u.email) AS rn,
+           (SELECT b.user_id
+              FROM users b JOIN roles rb ON rb.role_id = b.role_id
+             WHERE b.daycare_id = u.daycare_id AND rb.description = 'encargado' AND b.is_active
+             ORDER BY b.email LIMIT 1) AS boss_id
+    FROM users u JOIN roles r ON r.role_id = u.role_id
+    WHERE u.is_active AND r.description = 'staff'
+) p
+JOIN (VALUES
+    (2, 'Sick Leave',     'Approved', 9,  'Incapacidad por gripe'),
+    (3, 'Vacation',       'Rejected', 12, 'Periodo saturado, reagendar'),
+    (4, 'Personal Leave', 'Pending',  1,  'Permiso para salir temprano'),
+    (5, 'Vacation',       'Approved', 20, 'Vacaciones de verano reagendadas')
+) AS v(rn, type, status, days_ago, notes) ON v.rn = p.rn
+WHERE (v.status = 'Pending' OR p.boss_id IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.user_id = p.user_id AND q.notes = v.notes);
+
+-- ---------------------------------------------------------------------
+-- 3) HISTORIAL de personal
+--    a) Alta ("Hired") para todo el personal activo que aun no tenga una.
+--    b) Baja ("Terminated") para quien esta inactivo y no tenga una.
+--    Lo registra el encargado de la estancia (o la propia persona si no hay).
+-- ---------------------------------------------------------------------
+INSERT INTO personnel_history (user_id, action, action_date, notes, changed_by)
+SELECT u.user_id, 'Hired',
+       CURRENT_DATE - (30 + (hashtext(u.user_id::text) & 2147483647) % 300),
+       'Alta inicial',
+       COALESCE((SELECT b.user_id FROM users b JOIN roles rb ON rb.role_id = b.role_id
+                  WHERE b.daycare_id = u.daycare_id AND rb.description = 'encargado' AND b.is_active
+                  ORDER BY b.email LIMIT 1), u.user_id)
+FROM users u JOIN roles r ON r.role_id = u.role_id
+WHERE u.is_active AND r.description <> 'director'
+  AND NOT EXISTS (SELECT 1 FROM personnel_history h WHERE h.user_id = u.user_id AND h.action = 'Hired');
+
+INSERT INTO personnel_history (user_id, action, action_date, notes, changed_by)
+SELECT u.user_id, 'Terminated', CURRENT_DATE - 5, 'Baja voluntaria',
+       COALESCE((SELECT b.user_id FROM users b JOIN roles rb ON rb.role_id = b.role_id
+                  WHERE b.daycare_id = u.daycare_id AND rb.description = 'encargado' AND b.is_active
+                  ORDER BY b.email LIMIT 1), u.user_id)
+FROM users u
+WHERE NOT u.is_active
+  AND NOT EXISTS (SELECT 1 FROM personnel_history h WHERE h.user_id = u.user_id AND h.action = 'Terminated');
+
+-- ---------------------------------------------------------------------
+-- 4) CODIGO DE INVITACION por estancia (para probar el alta de personal)
+--    Codigo de 6 caracteres derivado del id de la estancia, siempre el mismo.
+-- ---------------------------------------------------------------------
+INSERT INTO invitation_code (daycare_id, code, role_id, position_id, name, lastname, is_active, expires_at)
+SELECT d.daycare_id, 'C' || upper(substr(md5(d.daycare_id::text), 1, 5)),
+       (SELECT role_id FROM roles WHERE description = 'staff'),
+       (SELECT position_id FROM positions WHERE description = 'profesor'),
+       'Nuevo', 'Ingreso', TRUE, now() + INTERVAL '30 days'
+FROM daycare d
+WHERE NOT EXISTS (SELECT 1 FROM invitation_code i WHERE i.daycare_id = d.daycare_id AND i.is_active)
+ON CONFLICT DO NOTHING;
+
+COMMIT;
