@@ -114,26 +114,57 @@ $$;
 
 -- DAYCARE
 
--- get daycare data by its ID, including its 5 other attributes (name, address, low delay, medium delay, absence)
-CREATE OR REPLACE FUNCTION get_daycare_by_id(p_daycare_id UUID)
-RETURNS TABLE (name TEXT, address TEXT, low_delay INT, medium_delay INT, absence INT)
+-- get daycare data by its ID, including the daycare_id and its geolocation
+-- (needed by the app to validate attendance within range -- issue #30)
+DROP FUNCTION IF EXISTS get_daycare_by_id(UUID);
+CREATE FUNCTION get_daycare_by_id(p_daycare_id UUID)
+RETURNS TABLE (daycare_id UUID, name TEXT, address TEXT, low_delay INT, medium_delay INT, absence INT,
+               latitude NUMERIC, longitude NUMERIC, geofence_radius_meters INT)
 LANGUAGE sql AS $$
-    SELECT d.name, d.address, d.low_delay, d.medium_delay, d.absence FROM daycare d WHERE d.daycare_id = p_daycare_id;
+    SELECT d.daycare_id, d.name, d.address, d.low_delay, d.medium_delay, d.absence,
+           d.latitude, d.longitude, d.geofence_radius_meters
+    FROM daycare d WHERE d.daycare_id = p_daycare_id;
 $$;
 
--- create a daycare with its 5 attributes
-CREATE OR REPLACE FUNCTION add_daycare(p_name TEXT, p_address TEXT, p_low_delay INT, p_medium_delay INT, p_absence INT)
+-- list every daycare with its geolocation and a coverage snapshot
+-- (required_staff = sum of area minimums, active_personnel = active users).
+-- Used by the direccion "Estancias" screen (issue #30).
+CREATE OR REPLACE FUNCTION get_all_daycares()
+RETURNS TABLE (daycare_id UUID, name TEXT, address TEXT, latitude NUMERIC, longitude NUMERIC,
+               geofence_radius_meters INT, required_staff INT, active_personnel INT)
+LANGUAGE sql AS $$
+    SELECT d.daycare_id, d.name, d.address, d.latitude, d.longitude, d.geofence_radius_meters,
+           COALESCE((SELECT SUM(a.minimum_active_staff) FROM area a WHERE a.daycare_id = d.daycare_id), 0)::INT,
+           (SELECT COUNT(*) FROM users u WHERE u.daycare_id = d.daycare_id AND u.is_active = TRUE)::INT
+    FROM daycare d
+    ORDER BY d.name;
+$$;
+
+-- create a daycare; geolocation is optional (defaults keep old 5-arg callers working)
+DROP FUNCTION IF EXISTS add_daycare(TEXT, TEXT, INT, INT, INT);
+CREATE FUNCTION add_daycare(p_name TEXT, p_address TEXT, p_low_delay INT, p_medium_delay INT, p_absence INT,
+                            p_latitude NUMERIC DEFAULT NULL, p_longitude NUMERIC DEFAULT NULL,
+                            p_geofence_radius_meters INT DEFAULT 150)
 RETURNS UUID
 LANGUAGE sql AS $$
-    INSERT INTO daycare (name, address, low_delay, medium_delay, absence) VALUES (p_name, p_address, p_low_delay, p_medium_delay, p_absence)
+    INSERT INTO daycare (name, address, low_delay, medium_delay, absence, latitude, longitude, geofence_radius_meters)
+    VALUES (p_name, p_address, p_low_delay, p_medium_delay, p_absence, p_latitude, p_longitude, COALESCE(p_geofence_radius_meters, 150))
     RETURNING daycare_id;
 $$;
 
--- modify a daycare obtaining its 5 attributes and changing them
-CREATE OR REPLACE FUNCTION modify_daycare(p_daycare_id UUID, p_name TEXT, p_address TEXT, p_low_delay INT, p_medium_delay INT, p_absence INT)
+-- modify a daycare; a NULL geolocation argument keeps the stored value (COALESCE)
+DROP FUNCTION IF EXISTS modify_daycare(UUID, TEXT, TEXT, INT, INT, INT);
+CREATE FUNCTION modify_daycare(p_daycare_id UUID, p_name TEXT, p_address TEXT, p_low_delay INT, p_medium_delay INT, p_absence INT,
+                               p_latitude NUMERIC DEFAULT NULL, p_longitude NUMERIC DEFAULT NULL,
+                               p_geofence_radius_meters INT DEFAULT NULL)
 RETURNS UUID
 LANGUAGE sql AS $$
-    UPDATE daycare SET name = p_name, address = p_address, low_delay = p_low_delay, medium_delay = p_medium_delay, absence = p_absence WHERE daycare_id = p_daycare_id
+    UPDATE daycare SET name = p_name, address = p_address, low_delay = p_low_delay,
+           medium_delay = p_medium_delay, absence = p_absence,
+           latitude = COALESCE(p_latitude, latitude),
+           longitude = COALESCE(p_longitude, longitude),
+           geofence_radius_meters = COALESCE(p_geofence_radius_meters, geofence_radius_meters)
+    WHERE daycare_id = p_daycare_id
     RETURNING daycare_id;
 $$;
 

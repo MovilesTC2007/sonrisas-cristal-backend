@@ -35,7 +35,13 @@ CREATE TABLE daycare (
     tolerance_minutes INT NOT NULL DEFAULT 5,
     low_delay INT NOT NULL DEFAULT 5,
     medium_delay INT NOT NULL DEFAULT 15,
-    absence INT NOT NULL DEFAULT 30
+    absence INT NOT NULL DEFAULT 30,
+    -- Geolocalizacion de la estancia para validar el registro de asistencia
+    -- en rango (issue #30). latitude/longitude son opcionales: una estancia
+    -- puede existir sin coordenadas cargadas todavia.
+    latitude NUMERIC(9, 6),
+    longitude NUMERIC(9, 6),
+    geofence_radius_meters INT NOT NULL DEFAULT 150 CHECK (geofence_radius_meters > 0)
 );
 
 CREATE TABLE area(

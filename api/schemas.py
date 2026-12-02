@@ -74,6 +74,11 @@ class DaycareIn(BaseModel):
     low_delay: int = Field(ge=0)
     medium_delay: int = Field(ge=0)
     absence: int = Field(ge=0)
+    # Geolocalizacion opcional de la estancia (issue #30). Si no se envia,
+    # add_daycare/modify_daycare conservan el valor por defecto / actual.
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    geofence_radius_meters: int | None = Field(default=None, gt=0)
 
 
 class AreaCreate(BaseModel):
