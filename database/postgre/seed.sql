@@ -241,6 +241,10 @@ COMMIT;
 -- Por estancia: 1 encargada (role=encargado) + 11 staff en 4 areas
 -- (Lactantes, Maternal, Preescolar, Apoyo); 1 staff inactivo (baja).
 -- Turnos Lun-Vie para cada empleado activo en su area.
+-- Reportes por estancia (para revisar por el administrador/encargado):
+--   * 1 solicitud (requests) en estado Pending creada por un empleado.
+--   * 1 registro de historial (personnel_history) tipo reporte de rotacion,
+--     con la encargada como changed_by.
 -- Password de todos los usuarios dummy: 'Test1234!' (solo desarrollo).
 -- Usa las funciones del backend: add_daycare, add_area, add_user, add_shift.
 -- =====================================================================
@@ -1773,9 +1777,11 @@ DO $$
 DECLARE
     d RECORD; e RECORD; a RECORD;
     v_dc UUID; v_area UUID; v_uid UUID; v_role UUID; v_pos UUID; wd INT;
+    v_enc UUID; v_staff UUID;
 BEGIN
     FOR d IN SELECT * FROM tmp_dc ORDER BY pin LOOP
         v_dc := add_daycare(d.name, d.address, 5, 15, 30);
+        v_enc := NULL; v_staff := NULL;
 
         -- areas de la estancia
         FOR a IN SELECT * FROM (VALUES
@@ -1791,6 +1797,9 @@ BEGIN
 
             v_uid := add_user(v_dc, e.name, e.lastname, 'Test1234!', e.email, v_role, v_pos, e.is_active);
 
+            IF e.role = 'encargado' THEN v_enc := v_uid; END IF;
+            IF v_staff IS NULL AND e.role = 'staff' AND e.is_active THEN v_staff := v_uid; END IF;
+
             IF e.is_active AND e.area IS NOT NULL THEN
                 SELECT area_id INTO v_area FROM area WHERE daycare_id = v_dc AND name = e.area;
                 FOR wd IN 1..5 LOOP  -- Lunes a Viernes
@@ -1799,6 +1808,37 @@ BEGIN
                 END LOOP;
             END IF;
         END LOOP;
+
+        -- REPORTES por estancia (al menos uno, para revisar por el administrador)
+        -- 1 solicitud pendiente, creada por un empleado de la estancia
+        IF v_staff IS NOT NULL THEN
+            PERFORM add_request(
+                v_staff,
+                (CASE d.pin % 3 WHEN 0 THEN 'Vacation'
+                                WHEN 1 THEN 'Sick Leave'
+                                ELSE 'Personal Leave' END)::types_of_requests,
+                'Pending'::status_of_requests,
+                now() - ((d.pin % 7) + 1) * INTERVAL '1 day',
+                NULL, NULL,
+                (CASE d.pin % 3
+                    WHEN 0 THEN 'Solicita vacaciones; pendiente de autorizacion.'
+                    WHEN 1 THEN 'Incapacidad medica; adjunta justificante.'
+                    ELSE 'Permiso personal por asunto familiar.' END)
+            );
+        END IF;
+
+        -- 1 registro de historial (reporte de rotacion); el admin (encargada) es changed_by
+        IF v_staff IS NOT NULL AND v_enc IS NOT NULL THEN
+            PERFORM add_personnel_history(
+                v_staff,
+                (CASE d.pin % 2 WHEN 0 THEN 'Rotación de área' ELSE 'Cambio de puesto' END),
+                CURRENT_DATE - ((d.pin % 20) + 1),
+                (CASE d.pin % 2
+                    WHEN 0 THEN 'Rotación de Lactantes a Maternal por cobertura de turno.'
+                    ELSE 'Cambio de puesto: asistente a profesor.' END),
+                v_enc
+            );
+        END IF;
     END LOOP;
 END $$;
 
