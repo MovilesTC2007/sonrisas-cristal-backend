@@ -135,6 +135,19 @@ def test_director_can_create_daycare():
     assert allowed(director, "create_daycare", director)
 
 
+# --- listing every daycare is director-only (issue #30) ---
+
+
+def test_encargado_cannot_list_daycares():
+    encargado = requester("encargado")
+    assert not allowed(encargado, "list_daycares", encargado)
+
+
+def test_director_can_list_daycares():
+    director = requester("director")
+    assert allowed(director, "list_daycares", director)
+
+
 # --- director-only aggregate reads stay out of reach for staff ---
 
 

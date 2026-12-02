@@ -15,6 +15,14 @@ def load_daycare(daycare_id: UUID) -> DaycareResource:
     return DaycareResource(**one("get_daycare_resource", daycare_id))
 
 
+@router.get("")
+def list_daycares(requester: RequesterDep):
+    # Lista global de estancias (pantalla de Direccion). Accion org-wide,
+    # no acotada a una estancia, por eso el recurso es el propio requester.
+    authorize(requester, "list_daycares", requester)
+    return many("get_all_daycares")
+
+
 @router.get("/{daycare_id}")
 def get_daycare(daycare_id: UUID, requester: RequesterDep):
     authorize(requester, "get_daycare", load_daycare(daycare_id))
@@ -24,13 +32,15 @@ def get_daycare(daycare_id: UUID, requester: RequesterDep):
 @router.post("", status_code=201)
 def create_daycare(b: DaycareIn, requester: RequesterDep):
     authorize(requester, "create_daycare", requester)
-    return one("add_daycare", b.name, b.address, b.low_delay, b.medium_delay, b.absence)
+    return one("add_daycare", b.name, b.address, b.low_delay, b.medium_delay, b.absence,
+               b.latitude, b.longitude, b.geofence_radius_meters)
 
 
 @router.put("/{daycare_id}")
 def update_daycare(daycare_id: UUID, b: DaycareIn, requester: RequesterDep):
     authorize(requester, "update_daycare", load_daycare(daycare_id))
-    return one("modify_daycare", daycare_id, b.name, b.address, b.low_delay, b.medium_delay, b.absence)
+    return one("modify_daycare", daycare_id, b.name, b.address, b.low_delay, b.medium_delay, b.absence,
+               b.latitude, b.longitude, b.geofence_radius_meters)
 
 
 @router.get("/{daycare_id}/personnel")

@@ -36,6 +36,11 @@ allow(requester: Requester, "update_user_role", _user: UserResource) if
 allow(requester: Requester, "create_daycare", _resource: Requester) if
     requester.role = "director";
 
+# list_daycares: director-only; listing every daycare is an org-wide action
+# (the direccion "Estancias" screen), not scoped to a single daycare.
+allow(requester: Requester, "list_daycares", _resource: Requester) if
+    requester.role = "director";
+
 # get_daycare: allowed for members of the same daycare, or any director
 allow(requester: Requester, "get_daycare", daycare: DaycareResource) if
     requester.daycare_id = daycare.daycare_id
