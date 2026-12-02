@@ -468,3 +468,19 @@ def test_staff_cannot_update_history_even_their_own():
     staff = requester("staff", daycare_id=DAYCARE_A)
     own_record = HistoryResource(user_id=staff.id, daycare_id=DAYCARE_A)
     assert not allowed(staff, "update_history", own_record)
+
+# direction
+
+def test_director_can_get_reports():
+    director = requester("director")
+    assert allowed(director, "get_reports", director)
+
+
+def test_encargado_cannot_get_reports():
+    encargado = requester("encargado")
+    assert not allowed(encargado, "get_reports", encargado)
+
+
+def test_staff_cannot_get_reports():
+    staff = requester("staff")
+    assert not allowed(staff, "get_reports", staff)

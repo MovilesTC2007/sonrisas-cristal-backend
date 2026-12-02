@@ -6,6 +6,7 @@ from routers import (
     daycares,
     health,
     history,
+    reports,
     requests,
     shifts,
     users,
@@ -23,4 +24,5 @@ ALL_ROUTERS = [
     shifts.router,
     attendance.router,
     history.router,
+    reports.router,
 ]

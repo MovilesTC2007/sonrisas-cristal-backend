@@ -1,7 +1,8 @@
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from db import many, one
 from schemas import UserOut, UserProfileUpdate, UserRoleUpdate
@@ -18,6 +19,16 @@ def load_user(user_id: UUID) -> UserResource:
 def get_me(user_id: Annotated[UUID, Depends(get_current_user)]):
     user = one("get_user_by_id", user_id)
     return {**user, "user_id": user_id}
+
+@router.get("/{user_id}/summary")
+def user_summary(
+    user_id: UUID,
+    requester: RequesterDep,
+    month: Annotated[str | None, Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")] = None,
+):
+    authorize(requester, "get_reports", requester)
+    first_day = date.fromisoformat(f"{month}-01") if month else None
+    return one("report_user_summary", user_id, first_day)["report_user_summary"]
 
 
 @router.get("/{user_id}")

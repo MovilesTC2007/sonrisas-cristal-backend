@@ -433,3 +433,538 @@ RETURNS TABLE (personnel_history_id UUID)
 LANGUAGE sql AS $$
     SELECT ph.personnel_history_id FROM personnel_history ph JOIN users u ON u.user_id = ph.user_id WHERE u.daycare_id = p_daycare_id ORDER BY ph.action_date DESC, ph.personnel_history_id DESC;
 $$;
+
+-- =====================================================================
+-- REPORTES DE DIRECCION
+-- Todo se calcula aqui; la app solo pinta.
+-- Zona horaria de negocio: America/Monterrey.
+-- Estados de una persona-dia: on_time | minor_delay | major_delay | absent | pending
+-- =====================================================================
+
+-- Fecha de "hoy" en la zona del negocio (no la de UTC del servidor).
+CREATE OR REPLACE FUNCTION local_today()
+RETURNS DATE
+LANGUAGE sql STABLE AS $$
+    SELECT (now() AT TIME ZONE 'America/Monterrey')::date;
+$$;
+
+-- Nivel de cobertura: complete si hay todos los requeridos, critical si hay menos del 70 %.
+CREATE OR REPLACE FUNCTION coverage_level(p_present INT, p_required INT)
+RETURNS TEXT
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE
+        WHEN p_required <= 0 OR p_present >= p_required THEN 'complete'
+        WHEN p_present::numeric / p_required < 0.7 THEN 'critical'
+        ELSE 'partial'
+    END;
+$$;
+
+-- Una fila por persona con turno en cada dia del rango, con su estado ya clasificado.
+--   absent       = fila Absent, o dia ya pasado sin ningun registro
+--   pending      = hoy (o futuro) y todavia no hay registro
+--   minor_delay  = Late con retraso <= medium_delay de la estancia
+--   major_delay  = Late con retraso  > medium_delay de la estancia
+--   on_time      = Attended / Left Early
+-- raw_status, notes, entry_hour y minutes_late se usan en las exportaciones.
+-- DROP previo: cambiar las columnas de salida no se puede con CREATE OR REPLACE.
+DROP FUNCTION IF EXISTS report_person_days(DATE, DATE, UUID, UUID);
+CREATE OR REPLACE FUNCTION report_person_days(
+    p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL, p_user_id UUID DEFAULT NULL)
+RETURNS TABLE (user_id UUID, daycare_id UUID, area_id UUID, work_date DATE,
+               check_in TIMESTAMPTZ, check_out TIMESTAMPTZ, status TEXT,
+               raw_status TEXT, notes TEXT, entry_hour TIME, minutes_late INT)
+LANGUAGE sql STABLE AS $$
+    SELECT s.user_id, ar.daycare_id, ar.area_id, days.d, att.check_in, att.check_out,
+           CASE
+               WHEN att.attendance_id IS NULL THEN
+                   CASE WHEN days.d >= local_today() THEN 'pending' ELSE 'absent' END
+               WHEN att.status = 'Absent' THEN 'absent'
+               WHEN att.status = 'Late' THEN
+                   CASE WHEN att.check_in IS NOT NULL
+                         AND EXTRACT(EPOCH FROM (att.check_in
+                               - ((days.d + s.entry_hour) AT TIME ZONE 'America/Monterrey'))) / 60
+                             > dc.medium_delay
+                        THEN 'major_delay' ELSE 'minor_delay' END
+               ELSE 'on_time'
+           END,
+           att.status::text,
+           att.notes,
+           s.entry_hour,
+           CASE WHEN att.check_in IS NOT NULL THEN
+               GREATEST(0, (EXTRACT(EPOCH FROM (att.check_in
+                   - ((days.d + s.entry_hour) AT TIME ZONE 'America/Monterrey'))) / 60)::int)
+           END
+    FROM (SELECT p_from + n AS d FROM generate_series(0, p_to - p_from) AS n) days
+    JOIN shift s ON s.workday = EXTRACT(DOW FROM days.d)::smallint
+                AND s.is_active
+                AND (s.valid_from IS NULL OR s.valid_from <= days.d)
+                AND (s.valid_until IS NULL OR s.valid_until >= days.d)
+    JOIN users u ON u.user_id = s.user_id AND u.is_active
+    JOIN area ar ON ar.area_id = s.area_id
+    JOIN daycare dc ON dc.daycare_id = ar.daycare_id
+    LEFT JOIN attendance att ON att.shift_id = s.shift_id AND att.attendance_date = days.d
+    WHERE (p_daycare_id IS NULL OR ar.daycare_id = p_daycare_id)
+      AND (p_user_id IS NULL OR s.user_id = p_user_id);
+$$;
+
+-- Cobertura por estancia en un rango de dias (suma de personas-dia).
+--   required = suma de minimum_active_staff de sus areas, solo en los dias con turnos programados
+CREATE OR REPLACE FUNCTION report_daycare_coverage(
+    p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
+RETURNS TABLE (daycare_id UUID, name TEXT, address TEXT,
+               present INT, expected INT, required INT, level TEXT)
+LANGUAGE sql STABLE AS $$
+    WITH pd AS (SELECT * FROM report_person_days(p_from, p_to, p_daycare_id)),
+    per_day AS (
+        SELECT dc.daycare_id, days.d,
+               COUNT(pd.user_id) FILTER (WHERE pd.status IN ('on_time', 'minor_delay', 'major_delay')) AS present,
+               COUNT(pd.user_id) AS expected
+        FROM (SELECT p_from + n AS d FROM generate_series(0, p_to - p_from) AS n) days
+        CROSS JOIN daycare dc
+        LEFT JOIN pd ON pd.daycare_id = dc.daycare_id AND pd.work_date = days.d
+        WHERE p_daycare_id IS NULL OR dc.daycare_id = p_daycare_id
+        GROUP BY dc.daycare_id, days.d
+    ),
+    req AS (
+        SELECT a.daycare_id, SUM(a.minimum_active_staff)::int AS required
+        FROM area a GROUP BY a.daycare_id
+    ),
+    tot AS (
+        SELECT pdy.daycare_id,
+               COALESCE(SUM(pdy.present), 0)::int AS present,
+               COALESCE(SUM(pdy.expected), 0)::int AS expected,
+               COALESCE(SUM(CASE WHEN pdy.expected > 0 THEN r.required ELSE 0 END), 0)::int AS required
+        FROM per_day pdy
+        LEFT JOIN req r ON r.daycare_id = pdy.daycare_id
+        GROUP BY pdy.daycare_id
+    )
+    SELECT dc.daycare_id, dc.name, dc.address, t.present, t.expected, t.required,
+           coverage_level(t.present, t.required)
+    FROM daycare dc
+    JOIN tot t ON t.daycare_id = dc.daycare_id;
+$$;
+
+-- % de faltas sobre las personas-dia ya "resueltas" (sin contar las pending).
+-- Igual, pero NULL si en el rango no hubo turnos (fin de semana, dias futuros). Lo usan las graficas.
+CREATE OR REPLACE FUNCTION report_absence_percent_or_null(
+    p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
+RETURNS NUMERIC
+LANGUAGE sql STABLE AS $$
+    SELECT ROUND(
+        100.0 * COUNT(*) FILTER (WHERE status = 'absent')
+        / NULLIF(COUNT(*) FILTER (WHERE status <> 'pending'), 0), 1)
+    FROM report_person_days(p_from, p_to, p_daycare_id);
+$$;
+
+CREATE OR REPLACE FUNCTION report_absence_percent(
+    p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
+RETURNS NUMERIC
+LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(report_absence_percent_or_null(p_from, p_to, p_daycare_id), 0);
+$$;
+
+-- Ausentismo de lunes a viernes de la semana que contiene p_ref (NULL = semana en curso).
+-- Los dias que no han llegado van en null.
+-- DROP previo: la version anterior no tenia parametro y dejaria la llamada ambigua.
+DROP FUNCTION IF EXISTS report_weekly_absenteeism();
+CREATE OR REPLACE FUNCTION report_weekly_absenteeism(p_ref DATE DEFAULT NULL)
+RETURNS JSONB
+LANGUAGE sql STABLE AS $$
+    SELECT jsonb_agg(jsonb_build_object(
+               'day', v.label,
+               'absence_percent', CASE WHEN w.monday + v.n > w.today THEN NULL
+                                       ELSE report_absence_percent_or_null(w.monday + v.n, w.monday + v.n) END
+           ) ORDER BY v.n)
+    FROM (SELECT local_today() AS today,
+                 COALESCE(p_ref, local_today())
+                     - (EXTRACT(ISODOW FROM COALESCE(p_ref, local_today()))::int - 1) AS monday) w
+    CROSS JOIN (VALUES (0, 'Lun'), (1, 'Mar'), (2, 'Mié'), (3, 'Jue'), (4, 'Vie')) AS v(n, label);
+$$;
+
+-- Ausentismo por semana (Sem 1..5) del mes que empieza en p_first. Semanas que no han llegado = null.
+CREATE OR REPLACE FUNCTION report_monthly_absenteeism(p_first DATE)
+RETURNS JSONB
+LANGUAGE sql STABLE AS $$
+    WITH bounds AS (
+        SELECT p_first AS first_day,
+               (p_first + INTERVAL '1 month')::date - 1 AS last_day,
+               p_first - (EXTRACT(ISODOW FROM p_first)::int - 1) AS first_monday
+    ),
+    weeks AS (
+        SELECT k + 1 AS n,
+               GREATEST(b.first_monday + 7 * k, b.first_day) AS w_from,
+               LEAST(b.first_monday + 7 * k + 6, b.last_day) AS w_to
+        FROM bounds b, generate_series(0, (b.last_day - b.first_monday) / 7) AS k
+    )
+    SELECT jsonb_agg(jsonb_build_object(
+               'day', 'Sem ' || w.n,
+               'absence_percent', CASE WHEN w.w_from > local_today() THEN NULL
+                                       ELSE report_absence_percent_or_null(w.w_from, LEAST(w.w_to, local_today())) END
+           ) ORDER BY w.n)
+    FROM weeks w;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 2) GET /daycares  -> lista de estancias con cobertura de hoy
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION report_daycares()
+RETURNS JSONB
+LANGUAGE sql STABLE AS $$
+    SELECT jsonb_build_object(
+        'total', COUNT(*),
+        'items', COALESCE(jsonb_agg(jsonb_build_object(
+            'id', c.daycare_id, 'name', c.name, 'address', c.address,
+            'present', c.present, 'required', c.required, 'level', c.level
+        ) ORDER BY c.name), '[]'::jsonb))
+    FROM report_daycare_coverage(local_today(), local_today()) c;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 1) GET /reports/overview  -> pantalla de Inicio
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION report_overview()
+RETURNS JSONB
+LANGUAGE sql STABLE AS $$
+    WITH cov AS (SELECT * FROM report_daycare_coverage(local_today(), local_today()))
+    SELECT jsonb_build_object(
+        'total_staff', (SELECT COUNT(*) FROM users u JOIN roles r ON r.role_id = u.role_id
+                         WHERE u.is_active AND r.description <> 'director'),
+        'present_today', (SELECT COALESCE(SUM(present), 0) FROM cov),
+        'hires_month', (SELECT COUNT(*) FROM personnel_history h
+                         WHERE h.action = 'Hired'
+                           AND h.action_date BETWEEN date_trunc('month', local_today())::date AND local_today()),
+        'departures_month', (SELECT COUNT(*) FROM personnel_history h
+                              WHERE h.action = 'Terminated'
+                                AND h.action_date BETWEEN date_trunc('month', local_today())::date AND local_today()),
+        'total_daycares', (SELECT COUNT(*) FROM cov),
+        'alert_count', (SELECT COUNT(*) FROM cov WHERE level <> 'complete'),
+        'worst_coverage', (
+            SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                       'id', w.daycare_id, 'name', w.name, 'address', w.address,
+                       'present', w.present, 'required', w.required, 'level', w.level
+                   ) ORDER BY w.ratio, w.name), '[]'::jsonb)
+            FROM (SELECT cov.*,
+                         CASE WHEN required = 0 THEN 1 ELSE present::numeric / required END AS ratio
+                  FROM cov
+                  WHERE level <> 'complete'
+                  ORDER BY ratio, name
+                  LIMIT 5) w),
+        'weekly_absenteeism', report_weekly_absenteeism()
+    );
+$$;
+
+-- ---------------------------------------------------------------------
+-- 5) GET /reports/statistics?period=today|week|month&ref=YYYY-MM-DD
+--    today = hoy; week = lunes a domingo de la semana de ref; month = mes de ref.
+--    El rango nunca pasa de hoy. Totales en personas-dia + promedio por dia con turnos.
+--    chart: Lun-Vie de la semana (today/week) o Sem 1..5 del mes (month).
+-- ---------------------------------------------------------------------
+DROP FUNCTION IF EXISTS report_statistics(TEXT);
+CREATE OR REPLACE FUNCTION report_statistics(p_period TEXT, p_ref DATE DEFAULT NULL)
+RETURNS JSONB
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_today DATE := local_today();
+    v_ref DATE := LEAST(COALESCE(p_ref, local_today()), local_today());
+    v_from DATE;
+    v_to DATE;
+    v_chart JSONB;
+BEGIN
+    CASE p_period
+        WHEN 'today' THEN
+            v_from := v_today;
+            v_to := v_today;
+            v_chart := report_weekly_absenteeism(v_today);
+        WHEN 'week' THEN
+            v_from := v_ref - (EXTRACT(ISODOW FROM v_ref)::int - 1);
+            v_to := LEAST(v_from + 6, v_today);
+            v_chart := report_weekly_absenteeism(v_from);
+        WHEN 'month' THEN
+            v_from := date_trunc('month', v_ref)::date;
+            v_to := LEAST((v_from + INTERVAL '1 month')::date - 1, v_today);
+            v_chart := report_monthly_absenteeism(v_from);
+        ELSE
+            RAISE EXCEPTION 'Periodo inválido';
+    END CASE;
+
+    RETURN (
+        WITH pd AS (SELECT * FROM report_person_days(v_from, v_to)),
+        totals AS (
+            SELECT COUNT(*) FILTER (WHERE status IN ('on_time', 'minor_delay', 'major_delay')) AS present,
+                   COUNT(*) AS expected,
+                   COUNT(DISTINCT work_date) AS days
+            FROM pd
+        ),
+        cov AS (
+            SELECT c.*, CASE WHEN c.required = 0 THEN 1 ELSE c.present::numeric / c.required END AS ratio
+            FROM report_daycare_coverage(v_from, v_to) c
+        )
+        SELECT jsonb_build_object(
+            'period', p_period, 'from', v_from, 'to', v_to,
+            'days',         t.days,
+            'avg_present',  CASE WHEN t.days > 0 THEN ROUND(t.present::numeric / t.days)::int ELSE 0 END,
+            'avg_expected', CASE WHEN t.days > 0 THEN ROUND(t.expected::numeric / t.days)::int ELSE 0 END,
+            'coverage_percent', CASE WHEN t.expected > 0 THEN ROUND(100.0 * t.present / t.expected)::int ELSE 0 END,
+            'present',     t.present,
+            'expected',    t.expected,
+            'on_time',     (SELECT COUNT(*) FROM pd WHERE status = 'on_time'),
+            'minor_delay', (SELECT COUNT(*) FROM pd WHERE status = 'minor_delay'),
+            'major_delay', (SELECT COUNT(*) FROM pd WHERE status = 'major_delay'),
+            'absent',      (SELECT COUNT(*) FROM pd WHERE status = 'absent'),
+            'pending',     (SELECT COUNT(*) FROM pd WHERE status = 'pending'),
+            'ranking', (
+                SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                           'id', r.daycare_id, 'name', r.name, 'address', r.address,
+                           'present', r.present, 'required', r.required, 'level', r.level,
+                           'percent', LEAST(100, ROUND(r.ratio * 100))::int
+                       ) ORDER BY r.ratio DESC, r.name), '[]'::jsonb)
+                FROM (SELECT * FROM cov ORDER BY ratio DESC, name LIMIT 10) r),
+            'alerts', (
+                SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                           'id', a.daycare_id, 'daycare', a.name,
+                           'level', a.level, 'message', 'Personal insuficiente'
+                       ) ORDER BY a.ratio, a.name), '[]'::jsonb)
+                FROM (SELECT * FROM cov WHERE level <> 'complete' ORDER BY ratio, name LIMIT 10) a),
+            'chart', v_chart
+        )
+        FROM totals t
+    );
+END;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 3) GET /daycares/{id}/summary  -> detalle de estancia
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION report_daycare_summary(p_daycare_id UUID)
+RETURNS JSONB
+LANGUAGE sql STABLE AS $$
+    WITH cov AS (SELECT * FROM report_daycare_coverage(local_today(), local_today(), p_daycare_id)),
+    today_pd AS (SELECT * FROM report_person_days(local_today(), local_today(), p_daycare_id)),
+    mo AS (SELECT date_trunc('month', local_today())::date AS first_day)
+    SELECT jsonb_build_object(
+        'id', d.daycare_id,
+        'name', d.name,
+        'address', d.address,
+        'manager', (SELECT u.name || ' ' || u.lastname
+                      FROM users u JOIN roles r ON r.role_id = u.role_id
+                     WHERE u.daycare_id = d.daycare_id AND r.description = 'encargado' AND u.is_active
+                     ORDER BY u.email LIMIT 1),
+        'present', (SELECT present FROM cov),
+        'required', (SELECT required FROM cov),
+        'level', (SELECT level FROM cov),
+        'areas', (
+            SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                       'area', x.name, 'present', x.present, 'required', x.required,
+                       'level', coverage_level(x.present, x.required)
+                   ) ORDER BY x.name), '[]'::jsonb)
+            FROM (SELECT a.name,
+                         (SELECT COUNT(*) FROM today_pd t
+                           WHERE t.area_id = a.area_id
+                             AND t.status IN ('on_time', 'minor_delay', 'major_delay'))::int AS present,
+                         CASE WHEN EXISTS (SELECT 1 FROM today_pd) THEN a.minimum_active_staff ELSE 0 END AS required
+                  FROM area a WHERE a.daycare_id = d.daycare_id) x),
+        'month', to_char(local_today(), 'YYYY-MM'),
+        'hires_month', (SELECT COUNT(*) FROM personnel_history h JOIN users u ON u.user_id = h.user_id
+                         WHERE u.daycare_id = d.daycare_id AND h.action = 'Hired'
+                           AND h.action_date BETWEEN (SELECT first_day FROM mo) AND local_today()),
+        'departures_month', (SELECT COUNT(*) FROM personnel_history h JOIN users u ON u.user_id = h.user_id
+                              WHERE u.daycare_id = d.daycare_id AND h.action = 'Terminated'
+                                AND h.action_date BETWEEN (SELECT first_day FROM mo) AND local_today()),
+        'absenteeism_percent', report_absence_percent((SELECT first_day FROM mo), local_today(), d.daycare_id),
+        'people', (
+            SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                       'id', t.user_id,
+                       'name', u.name || ' ' || u.lastname,
+                       'area', a.name,
+                       'clock_in', to_char(t.check_in AT TIME ZONE 'America/Monterrey', 'HH24:MI'),
+                       'status', t.status
+                   ) ORDER BY u.name, u.lastname), '[]'::jsonb)
+            FROM today_pd t
+            JOIN users u ON u.user_id = t.user_id
+            JOIN area a ON a.area_id = t.area_id)
+    )
+    FROM daycare d
+    WHERE d.daycare_id = p_daycare_id;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 4) GET /users/{id}/summary?month=YYYY-MM  -> detalle de persona
+--    p_month = primer dia del mes (NULL = mes actual)
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION report_user_summary(p_user_id UUID, p_month DATE DEFAULT NULL)
+RETURNS JSONB
+LANGUAGE sql STABLE AS $$
+    WITH m AS (
+        SELECT date_trunc('month', COALESCE(p_month, local_today()))::date AS first_day
+    ),
+    rng AS (
+        SELECT m.first_day,
+               LEAST((m.first_day + INTERVAL '1 month')::date - 1, local_today()) AS last_day
+        FROM m
+    ),
+    pd AS (SELECT p.* FROM rng, report_person_days(rng.first_day, rng.last_day, NULL, p_user_id) p),
+    today_pd AS (SELECT * FROM report_person_days(local_today(), local_today(), NULL, p_user_id))
+    SELECT jsonb_build_object(
+        'id', u.user_id,
+        'name', u.name || ' ' || u.lastname,
+        'position', po.description,
+        'daycare', dc.name,
+        'area', (SELECT a.name FROM shift s JOIN area a ON a.area_id = s.area_id
+                  WHERE s.user_id = u.user_id AND s.is_active
+                  ORDER BY s.valid_from DESC NULLS LAST LIMIT 1),
+        'today', (SELECT jsonb_build_object(
+                         'status', t.status,
+                         'clock_in', to_char(t.check_in AT TIME ZONE 'America/Monterrey', 'HH24:MI'),
+                         'clock_out', to_char(t.check_out AT TIME ZONE 'America/Monterrey', 'HH24:MI'))
+                    FROM today_pd t LIMIT 1),
+        'month', to_char((SELECT first_day FROM rng), 'YYYY-MM'),
+        'on_time', (SELECT COUNT(*) FROM pd WHERE status = 'on_time'),
+        'late', (SELECT COUNT(*) FROM pd WHERE status IN ('minor_delay', 'major_delay')),
+        'absent', (SELECT COUNT(*) FROM pd WHERE status = 'absent'),
+        'records', (
+            SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                       'date', p.work_date,
+                       'clock_in', to_char(p.check_in AT TIME ZONE 'America/Monterrey', 'HH24:MI'),
+                       'clock_out', to_char(p.check_out AT TIME ZONE 'America/Monterrey', 'HH24:MI'),
+                       'status', p.status
+                   ) ORDER BY p.work_date DESC), '[]'::jsonb)
+            FROM pd p WHERE p.status <> 'pending')
+    )
+    FROM users u
+    JOIN daycare dc ON dc.daycare_id = u.daycare_id
+    LEFT JOIN positions po ON po.position_id = u.position_id
+    WHERE u.user_id = p_user_id;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 6) GET /reports/history?period=today|week|month  -> altas y bajas
+--    today = hoy; week = ultimos 7 dias; month = ultimos 31 dias
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION report_history(p_period TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_to DATE := local_today();
+    v_from DATE;
+BEGIN
+    v_from := CASE p_period
+        WHEN 'today' THEN v_to
+        WHEN 'week'  THEN v_to - 6
+        WHEN 'month' THEN v_to - 30
+    END;
+    IF v_from IS NULL THEN
+        RAISE EXCEPTION 'Periodo inválido';
+    END IF;
+
+    RETURN (
+        SELECT jsonb_build_object('items', COALESCE(jsonb_agg(jsonb_build_object(
+                   'id', h.personnel_history_id,
+                   'kind', CASE h.action WHEN 'Hired' THEN 'addition' ELSE 'removal' END,
+                   'description', (CASE h.action WHEN 'Hired' THEN 'Alta de ' ELSE 'Baja de ' END)
+                                  || u.name || ' ' || u.lastname,
+                   'daycare', dc.name,
+                   'date', h.action_date,
+                   'actor', cb.name || ' ' || cb.lastname,
+                   'notes', h.notes
+               ) ORDER BY h.action_date DESC, h.personnel_history_id), '[]'::jsonb))
+        FROM personnel_history h
+        JOIN users u ON u.user_id = h.user_id
+        JOIN daycare dc ON dc.daycare_id = u.daycare_id
+        JOIN users cb ON cb.user_id = h.changed_by
+        WHERE h.action IN ('Hired', 'Terminated')
+          AND h.action_date BETWEEN v_from AND v_to
+    );
+END;
+$$;
+
+-- =====================================================================
+-- EXPORTACIONES (GET /reports/export)
+-- Devuelven filas planas ya calculadas; Python solo arma el PDF o el Excel.
+-- p_daycare_id NULL = todas las estancias.
+-- =====================================================================
+
+-- Asistencias: una fila por persona-dia con turno (sin las "pending").
+CREATE OR REPLACE FUNCTION report_export_attendance(p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
+RETURNS TABLE (work_date DATE, daycare TEXT, person TEXT, area TEXT, entry_hour TEXT,
+               check_in TEXT, check_out TEXT, status TEXT, raw_status TEXT, minutes_late INT, notes TEXT)
+LANGUAGE sql STABLE AS $$
+    SELECT pd.work_date, dc.name, u.name || ' ' || u.lastname, a.name,
+           to_char(pd.entry_hour, 'FMHH24:MI'),
+           to_char(pd.check_in AT TIME ZONE 'America/Monterrey', 'FMHH24:MI'),
+           to_char(pd.check_out AT TIME ZONE 'America/Monterrey', 'FMHH24:MI'),
+           pd.status, pd.raw_status, pd.minutes_late, pd.notes
+    FROM report_person_days(p_from, p_to, p_daycare_id) pd
+    JOIN users u ON u.user_id = pd.user_id
+    JOIN area a ON a.area_id = pd.area_id
+    JOIN daycare dc ON dc.daycare_id = pd.daycare_id
+    WHERE pd.status <> 'pending'
+    ORDER BY pd.work_date, dc.name, u.name, u.lastname;
+$$;
+
+-- Faltas, retardos y salidas anticipadas (subconjunto de las asistencias).
+CREATE OR REPLACE FUNCTION report_export_incidents(p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
+RETURNS TABLE (work_date DATE, daycare TEXT, person TEXT, area TEXT, entry_hour TEXT,
+               check_in TEXT, check_out TEXT, status TEXT, raw_status TEXT, minutes_late INT, notes TEXT)
+LANGUAGE sql STABLE AS $$
+    SELECT x.*
+    FROM report_export_attendance(p_from, p_to, p_daycare_id) x
+    WHERE x.status IN ('minor_delay', 'major_delay', 'absent') OR x.raw_status = 'Left Early'
+    ORDER BY x.work_date, x.daycare, x.person;
+$$;
+
+-- Rotacion por estancia: personal activo, altas, bajas, % de rotacion y % de ausentismo del periodo.
+CREATE OR REPLACE FUNCTION report_export_turnover(p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
+RETURNS TABLE (daycare TEXT, active_staff INT, hires INT, departures INT,
+               turnover_percent NUMERIC, absence_percent NUMERIC)
+LANGUAGE sql STABLE AS $$
+    SELECT dc.name,
+           st.active::int,
+           COALESCE(h.hires, 0)::int,
+           COALESCE(h.departures, 0)::int,
+           CASE WHEN st.active > 0 THEN ROUND(100.0 * COALESCE(h.departures, 0) / st.active, 1) ELSE 0 END,
+           report_absence_percent(p_from, p_to, dc.daycare_id)
+    FROM daycare dc
+    LEFT JOIN LATERAL (
+        SELECT COUNT(*) AS active
+        FROM users u JOIN roles r ON r.role_id = u.role_id
+        WHERE u.daycare_id = dc.daycare_id AND u.is_active AND r.description <> 'director'
+    ) st ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT COUNT(*) FILTER (WHERE ph.action = 'Hired') AS hires,
+               COUNT(*) FILTER (WHERE ph.action = 'Terminated') AS departures
+        FROM personnel_history ph JOIN users u ON u.user_id = ph.user_id
+        WHERE u.daycare_id = dc.daycare_id AND ph.action_date BETWEEN p_from AND p_to
+    ) h ON TRUE
+    WHERE p_daycare_id IS NULL OR dc.daycare_id = p_daycare_id
+    ORDER BY dc.name;
+$$;
+
+-- Movimientos de personal: todas las acciones del historial en el periodo.
+CREATE OR REPLACE FUNCTION report_export_movements(p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
+RETURNS TABLE (action_date DATE, kind TEXT, person TEXT, daycare TEXT, actor TEXT, notes TEXT)
+LANGUAGE sql STABLE AS $$
+    SELECT h.action_date,
+           CASE h.action WHEN 'Hired' THEN 'Alta' WHEN 'Terminated' THEN 'Baja' ELSE h.action END,
+           u.name || ' ' || u.lastname,
+           dc.name,
+           cb.name || ' ' || cb.lastname,
+           h.notes
+    FROM personnel_history h
+    JOIN users u ON u.user_id = h.user_id
+    JOIN daycare dc ON dc.daycare_id = u.daycare_id
+    JOIN users cb ON cb.user_id = h.changed_by
+    WHERE h.action_date BETWEEN p_from AND p_to
+      AND (p_daycare_id IS NULL OR u.daycare_id = p_daycare_id)
+    ORDER BY h.action_date, dc.name, u.name;
+$$;
+
+-- Cobertura por estancia y dia (solo dias con turnos programados).
+CREATE OR REPLACE FUNCTION report_export_coverage(p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
+RETURNS TABLE (work_date DATE, daycare TEXT, present INT, required INT, level TEXT)
+LANGUAGE sql STABLE AS $$
+    SELECT days.d, c.name, c.present, c.required, c.level
+    FROM (SELECT p_from + n AS d FROM generate_series(0, p_to - p_from) AS n) days
+    CROSS JOIN LATERAL report_daycare_coverage(days.d, days.d, p_daycare_id) c
+    WHERE c.expected > 0
+    ORDER BY days.d, c.name;
+$$;

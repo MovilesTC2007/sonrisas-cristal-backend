@@ -144,3 +144,11 @@ allow(requester: Requester, "get_history", history: HistoryResource) if
 # update_history: allowed only for the encargado of the same daycare
 allow(requester: Requester, "update_history", history: HistoryResource) if
     requester.role = "encargado" and requester.daycare_id = history.daycare_id;
+
+# REPORTS (Dirección)
+
+# get_reports: every aggregate/report endpoint for the Dirección screens
+# (overview, statistics, daycare list/summary, user summary, history).
+# Director-only: these span all daycares, never scoped to an encargado.
+allow(requester: Requester, "get_reports", _resource: Requester) if
+    requester.role = "director";
