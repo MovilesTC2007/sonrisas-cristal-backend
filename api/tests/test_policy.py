@@ -135,17 +135,59 @@ def test_director_can_create_daycare():
     assert allowed(director, "create_daycare", director)
 
 
-# --- listing every daycare is director-only (issue #30) ---
+# --- daycare directory and transfer permissions ---
 
 
-def test_encargado_cannot_list_daycares():
+def test_encargado_can_list_daycares_for_transfers():
     encargado = requester("encargado")
-    assert not allowed(encargado, "list_daycares", encargado)
+    assert allowed(encargado, "list_daycares", encargado)
+
+
+def test_staff_cannot_list_daycares():
+    staff = requester("staff")
+    assert not allowed(staff, "list_daycares", staff)
 
 
 def test_director_can_list_daycares():
     director = requester("director")
     assert allowed(director, "list_daycares", director)
+
+
+def test_encargado_can_view_destination_areas():
+    encargado = requester("encargado")
+    assert allowed(
+        encargado,
+        "get_transfer_destination_areas",
+        DaycareResource(daycare_id=DAYCARE_B),
+    )
+
+
+def test_encargado_can_transfer_staff_in_own_daycare():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="staff")
+    assert allowed(encargado, "transfer_personnel", staff)
+
+
+def test_encargado_cannot_transfer_staff_from_another_daycare():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_B, role="staff")
+    assert not allowed(encargado, "transfer_personnel", staff)
+
+
+def test_encargado_cannot_transfer_management_roles():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    target = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="encargado")
+    director_target = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="director")
+    assert not allowed(encargado, "transfer_personnel", target)
+    assert not allowed(encargado, "transfer_personnel", director_target)
+
+
+def test_director_can_transfer_staff_but_not_management_roles():
+    director = requester("director")
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="staff")
+    encargado = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="encargado")
+    assert allowed(director, "transfer_personnel", staff)
+    assert not allowed(director, "transfer_personnel", encargado)
 
 
 # --- director-only aggregate reads stay out of reach for staff ---

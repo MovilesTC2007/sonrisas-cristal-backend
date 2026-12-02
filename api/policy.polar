@@ -28,6 +28,14 @@ allow(requester: Requester, "update_user", user: UserResource) if
 allow(requester: Requester, "update_user_role", _user: UserResource) if
     requester.role = "director";
 
+# Transfers are limited to staff and to the responsible for their current daycare.
+allow(requester: Requester, "transfer_personnel", user: UserResource) if
+    user.role = "staff"
+    and (
+        requester.role = "director"
+        or (requester.role = "encargado" and requester.daycare_id = user.daycare_id)
+    );
+
 
 # DAYCARE
 
@@ -36,10 +44,11 @@ allow(requester: Requester, "update_user_role", _user: UserResource) if
 allow(requester: Requester, "create_daycare", _resource: Requester) if
     requester.role = "director";
 
-# list_daycares: director-only; listing every daycare is an org-wide action
-# (the direccion "Estancias" screen), not scoped to a single daycare.
+# list_daycares: directors use the global directory; encargados need the
+# catalog to select a transfer destination.
 allow(requester: Requester, "list_daycares", _resource: Requester) if
-    requester.role = "director";
+    requester.role = "director"
+    or requester.role = "encargado";
 
 # get_daycare: allowed for members of the same daycare, or any director
 allow(requester: Requester, "get_daycare", daycare: DaycareResource) if
@@ -50,6 +59,12 @@ allow(requester: Requester, "get_daycare", daycare: DaycareResource) if
 allow(requester: Requester, "get_daycare_information", daycare: DaycareResource) if
     (requester.role = "encargado" and requester.daycare_id = daycare.daycare_id)
     or requester.role = "director";
+
+# Area catalogs contain only destination-selection data, so encargados may
+# query areas outside their daycare without gaining access to its personnel.
+allow(requester: Requester, "get_transfer_destination_areas", _daycare: DaycareResource) if
+    requester.role = "director"
+    or requester.role = "encargado";
 
 # update_daycare: allowed only for the encargado of the same daycare
 allow(requester: Requester, "update_daycare", daycare: DaycareResource) if

@@ -68,6 +68,12 @@ class UserRoleUpdate(BaseModel):
     daycare_id: UUID | None = None
 
 
+class TransferIn(BaseModel):
+    user_id: UUID
+    destination_daycare_id: UUID
+    destination_area_id: UUID
+
+
 class DaycareIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     address: str = Field(min_length=1, max_length=300)
