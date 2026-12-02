@@ -5,6 +5,6 @@ datasources:
     type: prometheus
     uid: ag5bizare7eo0d
     access: proxy
-    url: http://prometheus:9090
+    url: http://sonrisas-prometheus:9090
     isDefault: false
     editable: false

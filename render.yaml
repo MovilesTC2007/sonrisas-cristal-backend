@@ -1,0 +1,112 @@
+# Render Blueprint for the full stack (minus cloudflared and zap, which
+# don't belong on Render -- see DEVELOPMENT.md / the deploy notes for why).
+#
+# Secrets (POSTGRES_PASSWORD, API_DB_PASSWORD, SECRET_KEY, Grafana admin
+# password, the DB connection string, ...) are marked `sync: false` so
+# Render prompts for them in the dashboard on first deploy instead of
+# storing them in this file. The `password_pepper` secret file is NOT
+# declared here either -- add it by hand under sonrisas-db's Environment ->
+# Secret Files tab after the first deploy, for the same reason.
+#
+# Service names below (sonrisas-db, sonrisas-api, sonrisas-grafana, ...)
+# double as their internal hostnames on Render's private network -- that's
+# what nginx.conf, prometheus.yml, and the Grafana datasource config
+# already point at. Rename a service here and update those three files to
+# match.
+
+services:
+  - type: pserv
+    name: sonrisas-db
+    runtime: docker
+    dockerfilePath: ./database/postgre/Dockerfile
+    dockerContext: ./database/postgre
+    plan: starter
+    disk:
+      name: db-data
+      mountPath: /var/lib/postgresql/data
+      sizeGB: 1
+    envVars:
+      - key: POSTGRES_USER
+        sync: false
+      - key: POSTGRES_PASSWORD
+        sync: false
+      - key: POSTGRES_DB
+        value: sonrisas_cristal
+      - key: API_DB_USER
+        sync: false
+      - key: API_DB_PASSWORD
+        sync: false
+
+  - type: pserv
+    name: sonrisas-api
+    runtime: docker
+    dockerfilePath: ./api/Dockerfile
+    dockerContext: ./api
+    plan: starter
+    envVars:
+      # postgresql://<API_DB_USER>:<API_DB_PASSWORD>@sonrisas-db:5432/sonrisas_cristal
+      # using the same API_DB_USER/API_DB_PASSWORD values set on sonrisas-db.
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "30"
+
+  - type: web
+    name: sonrisas-nginx
+    runtime: docker
+    dockerfilePath: ./nginx/Dockerfile
+    dockerContext: ./nginx
+    plan: starter
+    envVars:
+      # Lets the image's entrypoint script generate a throwaway self-signed
+      # cert so it doesn't exit 1 looking for one -- nginx.conf no longer
+      # loads it, Render's edge does TLS for the public hostname instead.
+      - key: GENERATE_DEV_CERT
+        value: "true"
+
+  - type: pserv
+    name: sonrisas-postgres-exporter
+    runtime: image
+    image:
+      url: quay.io/prometheuscommunity/postgres-exporter:latest
+    dockerCommand: "--datasource.uri=sonrisas-db:5432/sonrisas_cristal?sslmode=disable"
+    envVars:
+      - key: DATA_SOURCE_USER
+        sync: false
+      - key: DATA_SOURCE_PASS
+        sync: false
+
+  - type: pserv
+    name: sonrisas-prometheus
+    runtime: docker
+    dockerfilePath: ./prometheus/Dockerfile
+    dockerContext: ./prometheus
+    plan: starter
+    disk:
+      name: prometheus-data
+      mountPath: /prometheus
+      sizeGB: 1
+
+  - type: pserv
+    name: sonrisas-grafana
+    runtime: docker
+    dockerfilePath: ./grafana/Dockerfile
+    dockerContext: ./grafana
+    plan: starter
+    disk:
+      name: grafana-data
+      mountPath: /var/lib/grafana
+      sizeGB: 1
+    envVars:
+      - key: GF_SECURITY_ADMIN_USER
+        sync: false
+      - key: GF_SECURITY_ADMIN_PASSWORD
+        sync: false
+      # Update the hostname once Render assigns sonrisas-nginx's real
+      # public URL (it may differ from this guess if the name was taken).
+      - key: GF_SERVER_ROOT_URL
+        value: https://sonrisas-nginx.onrender.com/grafana/
+      - key: GF_SERVER_SERVE_FROM_SUB_PATH
+        value: "true"
