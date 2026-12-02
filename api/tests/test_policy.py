@@ -517,3 +517,20 @@ def test_attendance_details_daycare_list_denied_to_other_daycare_encargado():
 def test_attendance_details_daycare_list_allowed_to_own_encargado():
     encargado = requester("encargado")
     assert allowed(encargado, "get_daycare_information", DaycareResource(daycare_id=DAYCARE_A))
+
+
+# direction
+
+def test_director_can_get_reports():
+    director = requester("director")
+    assert allowed(director, "get_reports", director)
+
+
+def test_encargado_cannot_get_reports():
+    encargado = requester("encargado")
+    assert not allowed(encargado, "get_reports", encargado)
+
+
+def test_staff_cannot_get_reports():
+    staff = requester("staff")
+    assert not allowed(staff, "get_reports", staff)

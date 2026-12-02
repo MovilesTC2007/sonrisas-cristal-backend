@@ -91,3 +91,8 @@ def daycare_attendance_current(daycare_id: UUID, requester: RequesterDep, at: da
     return many(
         "get_attendance_in_daycare_by_current_shift", daycare_id, at or datetime.now(UTC)
     )
+
+@router.get("/{daycare_id}/summary")
+def daycare_summary(daycare_id: UUID, requester: RequesterDep):
+    authorize(requester, "get_reports", requester)
+    return one("report_daycare_summary", daycare_id)["report_daycare_summary"]
