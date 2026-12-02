@@ -79,6 +79,12 @@ def daycare_attendance_on_day(daycare_id: UUID, day: Annotated[date, Query(alias
     return many("get_attendance_in_daycare_by_day", daycare_id, day)
 
 
+@router.get("/{daycare_id}/attendance/details")
+def daycare_attendance_details(daycare_id: UUID, day: Annotated[date, Query(alias="date")], requester: RequesterDep):
+    authorize(requester, "get_daycare_information", load_daycare(daycare_id))
+    return many("get_daycare_attendance_details", daycare_id, day)
+
+
 @router.get("/{daycare_id}/attendance/current")
 def daycare_attendance_current(daycare_id: UUID, requester: RequesterDep, at: datetime | None = None):
     authorize(requester, "get_daycare_information", load_daycare(daycare_id))

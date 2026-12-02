@@ -481,3 +481,39 @@ def test_staff_cannot_update_history_even_their_own():
     staff = requester("staff", daycare_id=DAYCARE_A)
     own_record = HistoryResource(user_id=staff.id, daycare_id=DAYCARE_A)
     assert not allowed(staff, "update_history", own_record)
+
+
+# --- attendance details (#33): reuse get_user / get_daycare_information ---
+
+
+def test_attendance_details_staff_reads_own():
+    staff = requester("staff")
+    own = UserResource(user_id=staff.id, daycare_id=DAYCARE_A, role="staff")
+    assert allowed(staff, "get_user", own)
+
+
+def test_attendance_details_staff_cannot_read_coworker():
+    staff = requester("staff")
+    other = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="staff")
+    assert not allowed(staff, "get_user", other)
+
+
+def test_attendance_details_encargado_cannot_read_other_daycare_user():
+    encargado = requester("encargado")
+    other = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_B, role="staff")
+    assert not allowed(encargado, "get_user", other)
+
+
+def test_attendance_details_daycare_list_denied_to_staff():
+    staff = requester("staff")
+    assert not allowed(staff, "get_daycare_information", DaycareResource(daycare_id=DAYCARE_A))
+
+
+def test_attendance_details_daycare_list_denied_to_other_daycare_encargado():
+    encargado = requester("encargado", DAYCARE_B)
+    assert not allowed(encargado, "get_daycare_information", DaycareResource(daycare_id=DAYCARE_A))
+
+
+def test_attendance_details_daycare_list_allowed_to_own_encargado():
+    encargado = requester("encargado")
+    assert allowed(encargado, "get_daycare_information", DaycareResource(daycare_id=DAYCARE_A))

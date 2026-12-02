@@ -1,7 +1,8 @@
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from db import many, one
 from schemas import UserOut, UserProfileUpdate, UserRoleUpdate
@@ -56,6 +57,19 @@ def user_shifts(user_id: UUID, requester: RequesterDep):
 def user_attendance(user_id: UUID, requester: RequesterDep):
     authorize(requester, "get_user", load_user(user_id))
     return many("get_user_attendances", user_id)
+
+
+@router.get("/{user_id}/attendance/details")
+def user_attendance_details(
+    user_id: UUID,
+    requester: RequesterDep,
+    date_from: Annotated[date, Query(alias="from")],
+    date_to: Annotated[date, Query(alias="to")],
+):
+    authorize(requester, "get_user", load_user(user_id))
+    if date_to < date_from or (date_to - date_from).days > 366:
+        raise HTTPException(status_code=400, detail="Rango de fechas inválido")
+    return many("get_user_attendance_details", user_id, date_from, date_to)
 
 
 @router.get("/{user_id}/requests")

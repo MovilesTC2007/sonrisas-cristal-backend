@@ -419,6 +419,37 @@ LANGUAGE sql AS $$
 $$;
 
 
+-- ATTENDANCE DETAILS (#33, RF-09)
+-- Full attendance rows, including the name of whoever registered each one.
+
+-- a user's attendance records in a date range, newest first
+CREATE OR REPLACE FUNCTION get_user_attendance_details(p_user_id UUID, p_from DATE, p_to DATE)
+RETURNS TABLE (attendance_id UUID, attendance_date DATE, check_in TIMESTAMPTZ, check_out TIMESTAMPTZ, status status_of_attendance, notes TEXT, registered_by UUID, registered_by_name TEXT)
+LANGUAGE sql AS $$
+    SELECT a.attendance_id, a.attendance_date, a.check_in, a.check_out, a.status, a.notes,
+           a.registered_by, r.name || ' ' || r.lastname
+    FROM attendance a
+    JOIN users r ON r.user_id = a.registered_by
+    WHERE a.user_id = p_user_id AND a.attendance_date BETWEEN p_from AND p_to
+    ORDER BY a.attendance_date DESC;
+$$;
+
+-- every attendance record of a daycare on a day, with person, area and registrar
+CREATE OR REPLACE FUNCTION get_daycare_attendance_details(p_daycare_id UUID, p_date DATE)
+RETURNS TABLE (attendance_id UUID, user_id UUID, name TEXT, lastname TEXT, area_name TEXT, check_in TIMESTAMPTZ, check_out TIMESTAMPTZ, status status_of_attendance, registered_by UUID, registered_by_name TEXT)
+LANGUAGE sql AS $$
+    SELECT a.attendance_id, u.user_id, u.name, u.lastname, ar.name,
+           a.check_in, a.check_out, a.status, a.registered_by, r.name || ' ' || r.lastname
+    FROM attendance a
+    JOIN shift s ON s.shift_id = a.shift_id
+    JOIN area ar ON ar.area_id = s.area_id
+    JOIN users u ON u.user_id = a.user_id
+    JOIN users r ON r.user_id = a.registered_by
+    WHERE ar.daycare_id = p_daycare_id AND a.attendance_date = p_date
+    ORDER BY u.lastname, u.name;
+$$;
+
+
 -- PERSONNEL HISTORY
 
 -- add a registry of personnel history

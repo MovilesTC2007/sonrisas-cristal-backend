@@ -60,6 +60,8 @@ REQUIRED_FUNCTIONS = [
     "modify_attendance",
     "get_attendance_in_daycare_by_current_shift",
     "get_attendance_in_daycare_by_day",
+    "get_user_attendance_details",
+    "get_daycare_attendance_details",
     "add_personnel_history",
     "modify_personnel_history",
     "get_personnel_history_by_id",
