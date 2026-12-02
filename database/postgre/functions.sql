@@ -336,10 +336,24 @@ LANGUAGE sql AS $$
 $$;
 
 -- register an attendance
+-- If no status is sent, it is computed: Late when check_in is after the shift's entry_hour
+-- plus the daycare's tolerance_minutes (in local time), Attended otherwise.
+-- An explicit status (e.g. a manager's correction) is stored as given.
 CREATE OR REPLACE FUNCTION add_attendance(p_user_id UUID, p_shift_id UUID, p_attendance_date DATE, p_check_in TIMESTAMPTZ, p_status status_of_attendance, p_notes TEXT, p_registered_by UUID, p_uuid TEXT)
 RETURNS UUID
 LANGUAGE sql AS $$
-    INSERT INTO attendance (user_id, shift_id, attendance_date, check_in, status, notes, registered_by, uuid) VALUES (p_user_id, p_shift_id, p_attendance_date, p_check_in, p_status, p_notes, p_registered_by, p_uuid)
+    INSERT INTO attendance (user_id, shift_id, attendance_date, check_in, status, notes, registered_by, uuid) VALUES (
+        p_user_id, p_shift_id, p_attendance_date, p_check_in,
+        COALESCE(p_status, (
+            SELECT CASE
+                WHEN p_check_in IS NULL THEN NULL
+                WHEN (p_check_in AT TIME ZONE 'America/Monterrey')::time > s.entry_hour + make_interval(mins => d.tolerance_minutes) THEN 'Late'::status_of_attendance
+                ELSE 'Attended'::status_of_attendance
+            END
+            FROM shift s JOIN area a ON a.area_id = s.area_id JOIN daycare d ON d.daycare_id = a.daycare_id
+            WHERE s.shift_id = p_shift_id
+        )),
+        p_notes, p_registered_by, p_uuid)
     RETURNING attendance_id;
 $$;
 
