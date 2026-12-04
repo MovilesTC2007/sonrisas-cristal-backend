@@ -75,12 +75,9 @@ services:
       -r report.html
     networks:
       - sonrisas-network
-    # baseline (passive) or full (active attacks) zap-full-scan.py
-    # api-scan active attacks on every endpoint in the spec
-    # docker compose --profile security run --rm zap
       
   nginx-tls:
-    # This image checks that the TLS certificate files exist before Nginx starts.
+    # This image checks that the TLS certificate files exist before Nginx starts
     build: ./nginx
     image: sonrisas-cristal-nginx:1.27-alpine
     read_only: true

@@ -53,7 +53,6 @@ openssl rand -base64 32 | tr -d '\n' > secrets/password_pepper
 ```
 
 ```powershell
-# Native PowerShell, if you're not using Git Bash/WSL2 for this step
 New-Item -ItemType Directory -Force -Path secrets | Out-Null
 [Convert]::ToBase64String((New-Object System.Security.Cryptography.RNGCryptoServiceProvider).GetBytes(32)) |
   Set-Content -NoNewline secrets/password_pepper
@@ -91,6 +90,8 @@ docker compose -f compose.yml -f compose.dev.yml up --build -d
 Always pass **both** `-f` flags together. `compose.dev.yml` is an override
 file, not a standalone one - Compose will error on `cloudflared` or
 mis-mount the certs if you pass only one or the other.
+The dev override forces HTTP/2 for Cloudflare Tunnel, so it works on
+networks that block outbound QUIC/UDP.
 
 **Full stack, production-shaped** - no bind mounts, no published DB/API
 ports, cloudflared expects a real CA-signed cert (so the tunnel won't
@@ -110,8 +111,8 @@ docker compose --profile security run --rm zap
 Tear down:
 
 ```bash
-docker compose down        # stop and remove containers
-docker compose down -v     # also wipe the db/prometheus/grafana volumes
+docker compose down # stop and remove containers
+docker compose down -v # also wipe the db/prometheus/grafana volumes
 ```
 
 ### 6. Accessing the services
@@ -140,13 +141,13 @@ locally - or run the same commands inside the already-running `api`
 container:
 
 ```bash
-# On the host, with uv installed
+# On the host with uv installed
 cd api
 uv sync --locked
 uv run pytest -q
 uvx ruff check .
 
-# Or, against the running dev container
+# Or against the running dev container
 docker compose exec api uv run pytest -q
 ```
 

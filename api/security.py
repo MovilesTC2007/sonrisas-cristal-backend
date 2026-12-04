@@ -15,15 +15,13 @@ SECRET_KEY = os.environ.get("SECRET_KEY")
 if not SECRET_KEY or len(SECRET_KEY) < 32:
     raise RuntimeError("SECRET_KEY must be set to a random string of at least 32 characters")
 
-# Letting ALGORITHM come from the environment opens the door to an "alg": "none"-style downgrade if it's ever misconfigured.
+# Letting ALGORITHM come from the environment opens the door to error if ever misconfigured so we put it here.
 ALGORITHM = "HS256"
 REQUIRED_CLAIMS = ["sub", "jti", "iat", "exp"]
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES"))
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 
-# Password hashing/verification is done in Postgres (pgcrypto + pepper, see
-# functions.sql `authenticate`/`add_user`) — this file never sees a raw hash.
 
 # oso initialization
 class Requester(BaseModel):
@@ -31,32 +29,40 @@ class Requester(BaseModel):
     daycare_id: UUID
     role: str
 
+
 class UserResource(BaseModel):
     user_id: UUID
     daycare_id: UUID
     role: str
 
+
 class DaycareResource(BaseModel):
     daycare_id: UUID
+
 
 class AreaResource(BaseModel):
     daycare_id: UUID
 
+
 class InvitationCodeResource(BaseModel):
     daycare_id: UUID
-    role: str  # target role description (e.g. "staff", "encargado"), not the role_id
+    role: str  # description
+
 
 class RequestResource(BaseModel):
     user_id: UUID
     daycare_id: UUID
 
+
 class ShiftResource(BaseModel):
     user_id: UUID
     daycare_id: UUID
 
+
 class AttendanceResource(BaseModel):
     user_id: UUID
     daycare_id: UUID
+
 
 class HistoryResource(BaseModel):
     user_id: UUID
@@ -77,18 +83,19 @@ oso.register_class(HistoryResource)
 oso.load_files(["policy.polar"])
 
 
+# is_allowed y no oso.authorize: la politica no define "read", asi que no hay forma
+# confiable de decidir 403 contra 404. Lo que no esta permitido explicitamente se niega.
 def authorize(requester: Requester, action: str, resource: object) -> None:
-    # is_allowed() (not authorize()) because this policy has no "read" rule
-    # for Oso to fall back on when deciding 403 vs 404; a plain boolean check
-    # avoids depending on that undefined fallback.
     if not oso.is_allowed(requester, action, resource):
         raise HTTPException(status_code=403, detail="No autorizado")
+
 
 def create_access_token(data: dict, expires_minutes: int = ACCESS_TOKEN_EXPIRE_MINUTES) -> str:
     to_encode = data.copy()
     now = datetime.now(UTC)
     expire = now + timedelta(minutes=expires_minutes)
-    # jti makes every token unique, so logging out one session never affects another
+    # Each token gets its own jti, so logout revokes only that session and not others
+    # issued in the same second.
     to_encode.update({"iat": now, "exp": expire, "jti": uuid4().hex})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
@@ -130,5 +137,6 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> UUID:
 def get_current_requester(user_id: Annotated[UUID, Depends(get_current_user)]) -> Requester:
     row = one("get_user_resource", user_id, status=401, detail="No autorizado")
     return Requester(id=row["user_id"], role=row["role"], daycare_id=row["daycare_id"])
+
 
 RequesterDep = Annotated[Requester, Depends(get_current_requester)]

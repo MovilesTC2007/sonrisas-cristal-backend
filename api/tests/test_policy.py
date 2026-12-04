@@ -1,11 +1,4 @@
-"""Regression tests for api/policy.polar.
-
-These exercise the Oso policy directly (oso.is_allowed), with no FastAPI
-client and no database: each test is a single ABAC decision, so running
-them is fast enough to run on every change to policy.polar. They encode
-the business rules from the security review, not implementation details,
-so they should keep passing across future refactors of the routers.
-"""
+# Test for api/policy.polar in the endpoints allowance
 
 import uuid
 
@@ -32,6 +25,7 @@ def requester(role: str, daycare_id: uuid.UUID = DAYCARE_A) -> Requester:
 
 def allowed(req: Requester, action: str, resource: object) -> bool:
     return oso.is_allowed(req, action, resource)
+
 
 def test_staff_cannot_update_own_role():
     staff = requester("staff")
@@ -135,17 +129,59 @@ def test_director_can_create_daycare():
     assert allowed(director, "create_daycare", director)
 
 
-# --- listing every daycare is director-only (issue #30) ---
+# --- daycare directory and transfer permissions ---
 
 
-def test_encargado_cannot_list_daycares():
+def test_encargado_can_list_daycares_for_transfers():
     encargado = requester("encargado")
-    assert not allowed(encargado, "list_daycares", encargado)
+    assert allowed(encargado, "list_daycares", encargado)
+
+
+def test_staff_cannot_list_daycares():
+    staff = requester("staff")
+    assert not allowed(staff, "list_daycares", staff)
 
 
 def test_director_can_list_daycares():
     director = requester("director")
     assert allowed(director, "list_daycares", director)
+
+
+def test_encargado_can_view_destination_areas():
+    encargado = requester("encargado")
+    assert allowed(
+        encargado,
+        "get_transfer_destination_areas",
+        DaycareResource(daycare_id=DAYCARE_B),
+    )
+
+
+def test_encargado_can_transfer_staff_in_own_daycare():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="staff")
+    assert allowed(encargado, "transfer_personnel", staff)
+
+
+def test_encargado_cannot_transfer_staff_from_another_daycare():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_B, role="staff")
+    assert not allowed(encargado, "transfer_personnel", staff)
+
+
+def test_encargado_cannot_transfer_management_roles():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    target = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="encargado")
+    director_target = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="director")
+    assert not allowed(encargado, "transfer_personnel", target)
+    assert not allowed(encargado, "transfer_personnel", director_target)
+
+
+def test_director_can_transfer_staff_but_not_management_roles():
+    director = requester("director")
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="staff")
+    encargado = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="encargado")
+    assert allowed(director, "transfer_personnel", staff)
+    assert not allowed(director, "transfer_personnel", encargado)
 
 
 # --- director-only aggregate reads stay out of reach for staff ---
@@ -154,6 +190,7 @@ def test_director_can_list_daycares():
 def test_staff_cannot_read_daycare_information():
     staff = requester("staff")
     assert not allowed(staff, "get_daycare_information", DaycareResource(daycare_id=DAYCARE_A))
+
 
 # --- users: get_user / update_user cross-daycare and cross-person BOLA ---
 
@@ -229,8 +266,6 @@ def test_staff_cannot_update_daycare():
 
 
 def test_director_cannot_update_daycare():
-    # Matches the stated business rule: director is read-only (plus
-    # creating new daycares/encargados), never an editor of daycare data.
     director = requester("director", daycare_id=DAYCARE_A)
     assert not allowed(director, "update_daycare", DaycareResource(daycare_id=DAYCARE_A))
 
@@ -320,20 +355,14 @@ def test_director_can_view_any_request():
 
 
 def test_staff_cannot_create_request_for_another_user():
-    # The BOLA this guards against: a staff member crafting a request body
-    # with someone else's user_id to file it "as" that person.
     staff = requester("staff", daycare_id=DAYCARE_A)
     other_users_request = RequestResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A)
     assert not allowed(staff, "create_request", other_users_request)
 
 
 def test_encargado_cannot_create_request_for_staff():
-    # create_request is staff-only (on their own behalf); an encargado
-    # filing a request "as" one of their staff is not a modeled action.
     encargado = requester("encargado", daycare_id=DAYCARE_A)
-    assert not allowed(
-        encargado, "create_request", RequestResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A)
-    )
+    assert not allowed(encargado, "create_request", RequestResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A))
 
 
 # --- shifts: get_shift / alter_shifts ---
@@ -376,8 +405,6 @@ def test_encargado_cannot_alter_shifts_in_other_daycare():
 
 
 def test_staff_cannot_alter_own_shift():
-    # Staff can see their shift but never edit it -- only the encargado
-    # schedules shifts.
     staff = requester("staff", daycare_id=DAYCARE_A)
     own_shift = ShiftResource(user_id=staff.id, daycare_id=DAYCARE_A)
     assert not allowed(staff, "alter_shifts", own_shift)
@@ -393,8 +420,6 @@ def test_staff_can_create_own_attendance():
 
 
 def test_staff_cannot_create_attendance_for_another_employee():
-    # The BOLA this guards against: checking someone else in/out by
-    # supplying their user_id instead of your own.
     staff = requester("staff", daycare_id=DAYCARE_A)
     other_attendance = AttendanceResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A)
     assert not allowed(staff, "create_attendance", other_attendance)
@@ -413,8 +438,6 @@ def test_encargado_cannot_create_attendance_in_other_daycare():
 
 
 def test_staff_cannot_update_own_attendance():
-    # Tamper-prevention: staff can punch in but never rewrite the record
-    # afterwards (e.g. to erase a "Late"/"Absent" status).
     staff = requester("staff", daycare_id=DAYCARE_A)
     own_attendance = AttendanceResource(user_id=staff.id, daycare_id=DAYCARE_A)
     assert not allowed(staff, "update_attendance", own_attendance)
@@ -481,3 +504,90 @@ def test_staff_cannot_update_history_even_their_own():
     staff = requester("staff", daycare_id=DAYCARE_A)
     own_record = HistoryResource(user_id=staff.id, daycare_id=DAYCARE_A)
     assert not allowed(staff, "update_history", own_record)
+
+
+# --- attendance details (#33): reuse get_user / get_daycare_information ---
+
+
+def test_attendance_details_staff_reads_own():
+    staff = requester("staff")
+    own = UserResource(user_id=staff.id, daycare_id=DAYCARE_A, role="staff")
+    assert allowed(staff, "get_user", own)
+
+
+def test_attendance_details_staff_cannot_read_coworker():
+    staff = requester("staff")
+    other = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="staff")
+    assert not allowed(staff, "get_user", other)
+
+
+def test_attendance_details_encargado_cannot_read_other_daycare_user():
+    encargado = requester("encargado")
+    other = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_B, role="staff")
+    assert not allowed(encargado, "get_user", other)
+
+
+def test_attendance_details_daycare_list_denied_to_staff():
+    staff = requester("staff")
+    assert not allowed(staff, "get_daycare_information", DaycareResource(daycare_id=DAYCARE_A))
+
+
+def test_attendance_details_daycare_list_denied_to_other_daycare_encargado():
+    encargado = requester("encargado", DAYCARE_B)
+    assert not allowed(encargado, "get_daycare_information", DaycareResource(daycare_id=DAYCARE_A))
+
+
+def test_attendance_details_daycare_list_allowed_to_own_encargado():
+    encargado = requester("encargado")
+    assert allowed(encargado, "get_daycare_information", DaycareResource(daycare_id=DAYCARE_A))
+
+
+# --- deactivate_user: only the encargado of the same daycare, only for staff (RF-11) ---
+
+
+def test_encargado_can_deactivate_staff_in_own_daycare():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="staff")
+    assert allowed(encargado, "deactivate_user", staff)
+
+
+def test_encargado_cannot_deactivate_staff_in_other_daycare():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_B, role="staff")
+    assert not allowed(encargado, "deactivate_user", staff)
+
+
+def test_encargado_cannot_deactivate_another_encargado():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    other = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="encargado")
+    assert not allowed(encargado, "deactivate_user", other)
+
+
+def test_staff_cannot_deactivate_themself():
+    staff = requester("staff", daycare_id=DAYCARE_A)
+    own = UserResource(user_id=staff.id, daycare_id=DAYCARE_A, role="staff")
+    assert not allowed(staff, "deactivate_user", own)
+
+
+def test_director_cannot_deactivate_staff():
+    director = requester("director")
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="staff")
+    assert not allowed(director, "deactivate_user", staff)
+
+
+# direction
+
+
+def test_director_can_get_reports():
+    director = requester("director")
+    assert allowed(director, "get_reports", director)
+
+
+def test_encargado_cannot_get_reports():
+    encargado = requester("encargado")
+    assert not allowed(encargado, "get_reports", encargado)
+
+
+def test_staff_cannot_get_reports():
+    staff = requester("staff")
+    assert not allowed(staff, "get_reports", staff)

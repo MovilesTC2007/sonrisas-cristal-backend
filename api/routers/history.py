@@ -6,11 +6,10 @@ from db import one
 from schemas import HistoryIn, HistoryUpdate
 from security import HistoryResource, RequesterDep, UserResource, authorize, get_current_user
 
-router = APIRouter(
-    prefix="/personnel-history", tags=["history"], dependencies=[Depends(get_current_user)]
-)
+router = APIRouter(prefix="/personnel-history", tags=["history"], dependencies=[Depends(get_current_user)])
 
 
+# Translator: history_id to HistoryResource
 def load_history(history_id: UUID) -> HistoryResource:
     return HistoryResource(**one("get_personnel_history_resource", history_id))
 
@@ -31,6 +30,4 @@ def get_history(history_id: UUID, requester: RequesterDep):
 @router.put("/{history_id}")
 def update_history(history_id: UUID, b: HistoryUpdate, requester: RequesterDep):
     authorize(requester, "update_history", load_history(history_id))
-    return one(
-        "modify_personnel_history", history_id, b.action, b.action_date, b.notes, requester.id
-    )
+    return one("modify_personnel_history", history_id, b.action, b.action_date, b.notes, requester.id)
