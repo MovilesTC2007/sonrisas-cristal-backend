@@ -23,13 +23,16 @@ CREATE TABLE daycare (
     daycare_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
     address TEXT NOT NULL,
-    tolerance_minutes INT NOT NULL DEFAULT 5,
+    -- Minutos de retraso: < low_delay a tiempo, < medium_delay retardo menor,
+    -- < absence retardo mayor, desde absence es falta (RF-06, editable por la responsable).
     low_delay INT NOT NULL DEFAULT 5,
     medium_delay INT NOT NULL DEFAULT 15,
     absence INT NOT NULL DEFAULT 30,
     latitude NUMERIC(9, 6),
     longitude NUMERIC(9, 6),
-    geofence_radius_meters INT NOT NULL DEFAULT 150 CHECK (geofence_radius_meters > 0)
+    geofence_radius_meters INT NOT NULL DEFAULT 150 CHECK (geofence_radius_meters > 0),
+
+    CHECK (low_delay >= 0 AND low_delay <= medium_delay AND medium_delay <= absence)
 );
 
 CREATE TABLE area(
@@ -52,6 +55,7 @@ CREATE TABLE invitation_code(
     is_active BOOLEAN NOT NULL DEFAULT FALSE,
     expires_at TIMESTAMP NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_by uuid, -- quien genero el codigo; FK abajo porque users se crea despues
 
     FOREIGN KEY (daycare_id) REFERENCES daycare(daycare_id) ON DELETE RESTRICT
 ); 
@@ -66,11 +70,15 @@ CREATE TABLE users(
     role_id uuid REFERENCES roles(role_id), -- Encargado, director, empleado
     position_id uuid REFERENCES positions(position_id),
     is_active BOOLEAN DEFAULT FALSE,
+    privacy_accepted_at TIMESTAMPTZ, -- aceptacion del aviso de privacidad al crear la cuenta (RF-15)
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 
     FOREIGN KEY (daycare_id) REFERENCES daycare(daycare_id) ON DELETE RESTRICT
 );
+
+ALTER TABLE invitation_code
+    ADD FOREIGN KEY (created_by) REFERENCES users(user_id) ON DELETE SET NULL;
 
 
 CREATE UNIQUE INDEX users_email_lower_key ON users (lower(email));
@@ -129,6 +137,9 @@ CREATE TABLE attendance(
     notes TEXT,
     registered_by uuid NOT NULL,
     uuid TEXT NOT NULL UNIQUE,
+    -- Fuera del radio de la estancia o sin ubicacion verificable: la responsable lo revisa.
+    -- No se guardan coordenadas (RNFS-04).
+    location_review BOOLEAN NOT NULL DEFAULT FALSE,
 
     FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE RESTRICT,
     FOREIGN KEY (shift_id) REFERENCES shift(shift_id) ON DELETE RESTRICT,

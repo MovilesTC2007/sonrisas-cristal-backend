@@ -8,6 +8,12 @@ from security import get_current_user
 router = APIRouter(tags=["catalog"], dependencies=[Depends(get_current_user)])
 
 
+# Catalogo para elegir el rol al crear una invitacion (staff / encargado).
+@router.get("/roles")
+def get_roles():
+    return many("get_roles")
+
+
 @router.get("/roles/{role_id}")
 def get_role(role_id: UUID):
     return one("get_roles_description", role_id)

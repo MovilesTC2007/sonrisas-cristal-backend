@@ -18,6 +18,12 @@ allow(requester: Requester, "update_user", user: UserResource) if
 allow(requester: Requester, "update_user_role", _user: UserResource) if
     requester.role = "director";
 
+# deactivate_user: only the encargado of the same daycare, and only for staff (RF-11)
+allow(requester: Requester, "deactivate_user", user: UserResource) if
+    requester.role = "encargado"
+    and user.role = "staff"
+    and requester.daycare_id = user.daycare_id;
+
 # transfer_personnel: only applicable to staff by a director or encargado from the same daycare
 allow(requester: Requester, "transfer_personnel", user: UserResource) if
     user.role = "staff"

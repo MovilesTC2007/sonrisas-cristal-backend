@@ -45,7 +45,7 @@ def create_invitation(body: InvitationIn, requester: RequesterDep):
     role = one("get_roles_description", body.role_id, status=400, detail="Rol inválido")["get_roles_description"]
     authorize(requester, "create_invitation", InvitationCodeResource(daycare_id=body.daycare_id, role=role))
     expires_at = datetime.now(UTC).replace(tzinfo=None) + INVITATION_VALIDITY
-    return one("generate_invitation_code", body.daycare_id, body.role_id, body.position_id, body.name, body.lastname, body.is_active, expires_at)
+    return one("generate_invitation_code", body.daycare_id, body.role_id, body.position_id, body.name, body.lastname, expires_at, requester.id)
 
 
 @invitations_router.post("/redeem", status_code=201)

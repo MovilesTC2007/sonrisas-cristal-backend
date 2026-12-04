@@ -14,9 +14,10 @@ INSERT INTO positions (description) VALUES
     ('asistente');
 
 -- daycare / area
-INSERT INTO daycare (name, address, tolerance_minutes) VALUES
-    ('Sonrisas Cristal - Apodaca', 'Av. Apodaca 123, Apodaca', 10),
-    ('Sonrisas Cristal - Norte', 'Calle Pino 45, Monterrey', 5);
+-- Coordenadas aproximadas de prueba para validar la geocerca (issue #30).
+INSERT INTO daycare (name, address, low_delay, latitude, longitude) VALUES
+    ('Sonrisas Cristal - Apodaca', 'Av. Apodaca 123, Apodaca', 10, 25.781800, -100.188600),
+    ('Sonrisas Cristal - Norte', 'Calle Pino 45, Monterrey', 5, 25.686600, -100.316100);
 
 INSERT INTO area (daycare_id, name, minimum_active_staff)
 SELECT daycare_id, 'Lactantes', 2 FROM daycare WHERE name = 'Sonrisas Cristal - Apodaca'

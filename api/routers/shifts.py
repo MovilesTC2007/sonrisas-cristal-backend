@@ -14,6 +14,8 @@ def load_shift(shift_id: UUID) -> ShiftResource:
     return ShiftResource(**one("get_shift_resource", shift_id))
 
 
+# Valida el usuario y el area NUEVOS del cuerpo: autorizar solo contra el turno existente
+# permitiria mover un turno a otra persona o estancia.
 def _authorize_target(requester, b: ShiftIn) -> None:
     target = UserResource(**one("get_user_resource", b.user_id))
     authorize(requester, "alter_shifts", ShiftResource(user_id=b.user_id, daycare_id=target.daycare_id))

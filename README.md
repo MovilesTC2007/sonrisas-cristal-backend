@@ -123,13 +123,17 @@ required.
 
 ## Screenshots
 
+The images are hosted as GitHub attachments, not in the repository.
+
 **Swagger / API docs** (`/docs`)
 
-![Swagger UI con la documentación interactiva de la API](evidence/docs.png)
+<!-- Replace the URL with the one GitHub gives when docs.png is dropped into a PR comment. -->
+![Swagger UI con la documentación interactiva de la API](https://github.com/user-attachments/assets/REPLACE-docs)
 
 **Grafana dashboard**
 
-![Dashboard de Grafana con métricas de la API y PostgreSQL](evidence/grafana.jpeg)
+<!-- Same for grafana.jpeg. -->
+![Dashboard de Grafana con métricas de la API y PostgreSQL](https://github.com/user-attachments/assets/REPLACE-grafana)
 
 ## CI/CD
 

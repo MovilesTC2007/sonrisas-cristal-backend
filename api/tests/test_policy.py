@@ -542,6 +542,39 @@ def test_attendance_details_daycare_list_allowed_to_own_encargado():
     assert allowed(encargado, "get_daycare_information", DaycareResource(daycare_id=DAYCARE_A))
 
 
+# --- deactivate_user: only the encargado of the same daycare, only for staff (RF-11) ---
+
+
+def test_encargado_can_deactivate_staff_in_own_daycare():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="staff")
+    assert allowed(encargado, "deactivate_user", staff)
+
+
+def test_encargado_cannot_deactivate_staff_in_other_daycare():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_B, role="staff")
+    assert not allowed(encargado, "deactivate_user", staff)
+
+
+def test_encargado_cannot_deactivate_another_encargado():
+    encargado = requester("encargado", daycare_id=DAYCARE_A)
+    other = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="encargado")
+    assert not allowed(encargado, "deactivate_user", other)
+
+
+def test_staff_cannot_deactivate_themself():
+    staff = requester("staff", daycare_id=DAYCARE_A)
+    own = UserResource(user_id=staff.id, daycare_id=DAYCARE_A, role="staff")
+    assert not allowed(staff, "deactivate_user", own)
+
+
+def test_director_cannot_deactivate_staff():
+    director = requester("director")
+    staff = UserResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A, role="staff")
+    assert not allowed(director, "deactivate_user", staff)
+
+
 # direction
 
 

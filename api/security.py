@@ -83,6 +83,8 @@ oso.register_class(HistoryResource)
 oso.load_files(["policy.polar"])
 
 
+# is_allowed y no oso.authorize: la politica no define "read", asi que no hay forma
+# confiable de decidir 403 contra 404. Lo que no esta permitido explicitamente se niega.
 def authorize(requester: Requester, action: str, resource: object) -> None:
     if not oso.is_allowed(requester, action, resource):
         raise HTTPException(status_code=403, detail="No autorizado")
@@ -92,7 +94,8 @@ def create_access_token(data: dict, expires_minutes: int = ACCESS_TOKEN_EXPIRE_M
     to_encode = data.copy()
     now = datetime.now(UTC)
     expire = now + timedelta(minutes=expires_minutes)
-    # jti makes unique token, so login out is not a problem
+    # Each token gets its own jti, so logout revokes only that session and not others
+    # issued in the same second.
     to_encode.update({"iat": now, "exp": expire, "jti": uuid4().hex})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 

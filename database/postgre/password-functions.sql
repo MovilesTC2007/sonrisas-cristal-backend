@@ -11,24 +11,38 @@ $$;
 REVOKE ALL ON FUNCTION get_password_pepper() FROM PUBLIC;
 
 -- Redeem an invitation and create its user
+-- La cuenta nace activa (sin eso no podria iniciar sesion), guarda la aceptacion del
+-- aviso de privacidad y deja el alta en el historial para los reportes de rotacion.
 CREATE OR REPLACE FUNCTION redeem_invitation_code(p_code TEXT, p_email TEXT, p_password TEXT)
 RETURNS UUID
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
-    WITH invitation AS (
-        DELETE FROM invitation_code ic
-        WHERE ic.code = upper(p_code) AND ic.expires_at > now()
-        RETURNING ic.daycare_id, ic.role_id, ic.position_id, ic.name, ic.lastname, ic.is_active
-    )
-    INSERT INTO users (daycare_id, name, lastname, password_hash, email, role_id, position_id, is_active)
-    SELECT
-        invitation.daycare_id, invitation.name, invitation.lastname,
+DECLARE
+    v_invitation invitation_code%ROWTYPE;
+    v_user_id UUID;
+BEGIN
+    DELETE FROM invitation_code ic
+    WHERE ic.code = upper(p_code) AND ic.expires_at > now()
+    RETURNING ic.* INTO v_invitation;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO users (daycare_id, name, lastname, password_hash, email, role_id, position_id, is_active, privacy_accepted_at)
+    VALUES (
+        v_invitation.daycare_id, v_invitation.name, v_invitation.lastname,
         crypt(encode(hmac(p_password, get_password_pepper(), 'sha256'), 'base64'), gen_salt('bf', 12)),
-        p_email, invitation.role_id, invitation.position_id, invitation.is_active
-    FROM invitation
-    RETURNING user_id;
+        p_email, v_invitation.role_id, v_invitation.position_id, TRUE, now()
+    )
+    RETURNING user_id INTO v_user_id;
+
+    INSERT INTO personnel_history (user_id, action, action_date, notes, changed_by)
+    VALUES (v_user_id, 'Hired', local_today(), 'Alta con código de invitación', COALESCE(v_invitation.created_by, v_user_id));
+
+    RETURN v_user_id;
+END;
 $$;
 
 -- Authenticate an active user by email and password

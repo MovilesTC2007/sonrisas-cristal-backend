@@ -1,5 +1,12 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+-- Fecha de hoy en la zona del negocio (el servidor corre en UTC).
+CREATE OR REPLACE FUNCTION local_today()
+RETURNS DATE
+LANGUAGE sql STABLE AS $$
+    SELECT (now() AT TIME ZONE 'America/Monterrey')::date;
+$$;
+
 -- AUTHORIZATION RESOURCES (facts the policy needs)
 
 DROP FUNCTION IF EXISTS get_user_resource(UUID);
@@ -97,6 +104,14 @@ LANGUAGE sql AS $$
     SELECT description FROM roles WHERE role_id = p_role_id;
 $$;
 
+CREATE OR REPLACE FUNCTION get_roles()
+RETURNS TABLE (role_id UUID, description TEXT)
+LANGUAGE sql AS $$
+    SELECT r.role_id, r.description
+    FROM roles r
+    ORDER BY r.description;
+$$;
+
 
 -- POSITIONS
 
@@ -152,8 +167,11 @@ $$;
 
 -- create a daycare
 DROP FUNCTION IF EXISTS add_daycare(TEXT, TEXT, INT, INT, INT);
+DROP FUNCTION IF EXISTS add_daycare(TEXT, TEXT, INT, INT, INT, NUMERIC, NUMERIC, INT);
+-- Coordenadas como DOUBLE PRECISION: psycopg manda los float de Python asi y Postgres no los
+-- convierte solo a NUMERIC al elegir la funcion. La columna las guarda como NUMERIC.
 CREATE FUNCTION add_daycare(p_name TEXT, p_address TEXT, p_low_delay INT, p_medium_delay INT, p_absence INT,
-                            p_latitude NUMERIC DEFAULT NULL, p_longitude NUMERIC DEFAULT NULL,
+                            p_latitude DOUBLE PRECISION DEFAULT NULL, p_longitude DOUBLE PRECISION DEFAULT NULL,
                             p_geofence_radius_meters INT DEFAULT 150)
 RETURNS UUID
 LANGUAGE sql AS $$
@@ -164,8 +182,9 @@ $$;
 
 -- modify a daycare
 DROP FUNCTION IF EXISTS modify_daycare(UUID, TEXT, TEXT, INT, INT, INT);
+DROP FUNCTION IF EXISTS modify_daycare(UUID, TEXT, TEXT, INT, INT, INT, NUMERIC, NUMERIC, INT);
 CREATE FUNCTION modify_daycare(p_daycare_id UUID, p_name TEXT, p_address TEXT, p_low_delay INT, p_medium_delay INT, p_absence INT,
-                               p_latitude NUMERIC DEFAULT NULL, p_longitude NUMERIC DEFAULT NULL,
+                               p_latitude DOUBLE PRECISION DEFAULT NULL, p_longitude DOUBLE PRECISION DEFAULT NULL,
                                p_geofence_radius_meters INT DEFAULT NULL)
 RETURNS UUID
 LANGUAGE sql AS $$
@@ -229,9 +248,10 @@ $$;
 -- INVITATION CODE
 
 -- create a new invitation code
+DROP FUNCTION IF EXISTS generate_invitation_code(UUID, UUID, UUID, TEXT, TEXT, BOOLEAN, TIMESTAMP);
 CREATE OR REPLACE FUNCTION generate_invitation_code(
     p_daycare_id UUID, p_role_id UUID, p_position_id UUID,
-    p_name TEXT, p_lastname TEXT, p_is_active BOOLEAN, p_expires_at TIMESTAMP
+    p_name TEXT, p_lastname TEXT, p_expires_at TIMESTAMP, p_created_by UUID
 )
 RETURNS TEXT
 LANGUAGE plpgsql AS $$
@@ -247,8 +267,8 @@ BEGIN
             v_code := v_code || substr(v_alphabet, 1 + (get_byte(v_bytes, j) % length(v_alphabet)), 1);
         END LOOP;
 
-        INSERT INTO invitation_code (daycare_id, role_id, position_id, name, lastname, is_active, expires_at, code)
-        VALUES (p_daycare_id, p_role_id, p_position_id, p_name, p_lastname, p_is_active, p_expires_at, v_code)
+        INSERT INTO invitation_code (daycare_id, role_id, position_id, name, lastname, is_active, expires_at, code, created_by)
+        VALUES (p_daycare_id, p_role_id, p_position_id, p_name, p_lastname, TRUE, p_expires_at, v_code, p_created_by)
         ON CONFLICT (code) DO NOTHING;
 
         IF FOUND THEN
@@ -341,18 +361,18 @@ BEGIN
     )
     SELECT
         s.user_id, p_destination_area_id, s.entry_hour, s.exit_hour, s.workday,
-        GREATEST(COALESCE(s.valid_from, CURRENT_DATE), CURRENT_DATE),
+        GREATEST(COALESCE(s.valid_from, local_today()), local_today()),
         s.valid_until, s.is_active, s.request_id
     FROM shift s
     JOIN area a ON a.area_id = s.area_id
     WHERE s.user_id = p_user_id
       AND a.daycare_id = p_source_daycare_id
       AND s.is_active = TRUE
-      AND (s.valid_until IS NULL OR s.valid_until >= CURRENT_DATE);
+      AND (s.valid_until IS NULL OR s.valid_until >= local_today());
 
     UPDATE shift s
     SET valid_until = CASE
-            WHEN s.valid_from IS NULL OR s.valid_from < CURRENT_DATE THEN CURRENT_DATE - 1
+            WHEN s.valid_from IS NULL OR s.valid_from < local_today() THEN local_today() - 1
             ELSE s.valid_until
         END,
         is_active = FALSE,
@@ -362,7 +382,7 @@ BEGIN
       AND s.user_id = p_user_id
       AND a.daycare_id = p_source_daycare_id
       AND s.is_active = TRUE
-      AND (s.valid_until IS NULL OR s.valid_until >= CURRENT_DATE);
+      AND (s.valid_until IS NULL OR s.valid_until >= local_today());
 
     UPDATE users
     SET daycare_id = p_destination_daycare_id, updated_at = now()
@@ -372,8 +392,9 @@ BEGIN
     VALUES (
         p_user_id,
         'Transferred',
-        CURRENT_DATE,
-        format('Transferencia de %s a %s (área destino %s)', v_source_name, v_destination_name, p_destination_area_id),
+        local_today(),
+        format('Traslado de %s a %s (área %s)', v_source_name, v_destination_name,
+               (SELECT a.name FROM area a WHERE a.area_id = p_destination_area_id)),
         p_changed_by
     );
 
@@ -428,7 +449,10 @@ $$;
 CREATE OR REPLACE FUNCTION modify_shift(p_shift_id UUID, p_user_id UUID, p_area_id UUID, p_entry_hour TIME, p_exit_hour TIME, p_workday SMALLINT, p_valid_from DATE, p_valid_until DATE, p_is_active BOOLEAN, p_request_id UUID)
 RETURNS UUID
 LANGUAGE sql AS $$
-    UPDATE shift SET user_id = p_user_id, area_id = p_area_id, entry_hour = p_entry_hour, exit_hour = p_exit_hour, workday = p_workday, valid_from = p_valid_from, valid_until = p_valid_until, is_active = p_is_active, request_id = p_request_id, updated_at = now() WHERE shift_id = p_shift_id
+    UPDATE shift SET user_id = p_user_id, area_id = p_area_id, entry_hour = p_entry_hour, exit_hour = p_exit_hour, workday = p_workday, valid_from = p_valid_from,
+        valid_until = CASE WHEN is_active AND NOT p_is_active AND p_valid_until IS NULL THEN local_today() - 1 ELSE p_valid_until END,
+        is_active = p_is_active, request_id = p_request_id, updated_at = now()
+    WHERE shift_id = p_shift_id
     RETURNING shift_id;
 $$;
 
@@ -440,10 +464,17 @@ LANGUAGE sql AS $$
 $$;
 
 -- get an users current shift days, returns the ids of their shift
+DROP FUNCTION IF EXISTS get_user_current_shift_days(UUID);
 CREATE OR REPLACE FUNCTION get_user_current_shift_days(p_user_id UUID)
-RETURNS TABLE (shift_id UUID)
-LANGUAGE sql AS $$
-    SELECT s.shift_id FROM shift s WHERE s.user_id = p_user_id AND s.is_active AND (s.valid_from IS NULL OR s.valid_from <= CURRENT_DATE) AND (s.valid_until IS NULL OR s.valid_until >= CURRENT_DATE) ORDER BY s.workday;
+RETURNS TABLE (shift_id UUID, workday SMALLINT, entry_hour TIME, exit_hour TIME, area_name TEXT)
+LANGUAGE sql STABLE AS $$
+    SELECT s.shift_id, s.workday, s.entry_hour, s.exit_hour, a.name
+    FROM shift s
+    JOIN area a ON a.area_id = s.area_id
+    WHERE s.user_id = p_user_id AND s.is_active
+      AND (s.valid_from IS NULL OR s.valid_from <= local_today())
+      AND (s.valid_until IS NULL OR s.valid_until >= local_today())
+    ORDER BY s.workday, s.entry_hour;
 $$;
 
 -- get users who are in shift in a certain datetime on the daycare
@@ -531,31 +562,269 @@ LANGUAGE sql AS $$
     WHERE a.attendance_id = p_attendance_id;
 $$;
 
--- register an attendance
-CREATE OR REPLACE FUNCTION add_attendance(p_user_id UUID, p_shift_id UUID, p_attendance_date DATE, p_check_in TIMESTAMPTZ, p_status status_of_attendance, p_notes TEXT, p_registered_by UUID, p_uuid TEXT)
+-- Turno de una persona para un dia. Incluye turnos ya cerrados (traslados, bajas) que
+-- cubrian ese dia, para poder sincronizar registros hechos sin internet.
+CREATE OR REPLACE FUNCTION shift_for_day(p_user_id UUID, p_date DATE)
 RETURNS UUID
-LANGUAGE sql AS $$
-    INSERT INTO attendance (user_id, shift_id, attendance_date, check_in, status, notes, registered_by, uuid) VALUES (
-        p_user_id, p_shift_id, p_attendance_date, p_check_in,
-        COALESCE(p_status, (
-            SELECT CASE
-                WHEN p_check_in IS NULL THEN NULL
-                WHEN (p_check_in AT TIME ZONE 'America/Monterrey')::time > s.entry_hour + make_interval(mins => d.tolerance_minutes) THEN 'Late'::status_of_attendance
-                ELSE 'Attended'::status_of_attendance
-            END
-            FROM shift s JOIN area a ON a.area_id = s.area_id JOIN daycare d ON d.daycare_id = a.daycare_id
-            WHERE s.shift_id = p_shift_id
-        )),
-        p_notes, p_registered_by, p_uuid)
-    RETURNING attendance_id;
+LANGUAGE sql STABLE AS $$
+    SELECT s.shift_id
+    FROM shift s
+    WHERE s.user_id = p_user_id
+      AND (s.is_active OR s.valid_until IS NOT NULL)
+      AND s.workday = EXTRACT(DOW FROM p_date)::smallint
+      AND (s.valid_from IS NULL OR s.valid_from <= p_date)
+      AND (s.valid_until IS NULL OR s.valid_until >= p_date)
+    ORDER BY s.is_active DESC, s.entry_hour
+    LIMIT 1;
 $$;
 
--- modify an attendance registry
+-- Estado segun los minutos de retraso y los umbrales de la estancia (RF-06):
+-- < low_delay a tiempo, < absence retardo, desde absence falta.
+CREATE OR REPLACE FUNCTION classify_arrival(p_shift_id UUID, p_date DATE, p_check_in TIMESTAMPTZ)
+RETURNS status_of_attendance
+LANGUAGE sql STABLE AS $$
+    SELECT CASE
+        WHEN p_check_in IS NULL THEN NULL
+        WHEN late.minutes < d.low_delay THEN 'Attended'::status_of_attendance
+        WHEN late.minutes < d.absence THEN 'Late'::status_of_attendance
+        ELSE 'Absent'::status_of_attendance
+    END
+    FROM shift s
+    JOIN area a ON a.area_id = s.area_id
+    JOIN daycare d ON d.daycare_id = a.daycare_id
+    CROSS JOIN LATERAL (
+        SELECT EXTRACT(EPOCH FROM (p_check_in - ((p_date + s.entry_hour) AT TIME ZONE 'America/Monterrey'))) / 60 AS minutes
+    ) late
+    WHERE s.shift_id = p_shift_id;
+$$;
+
+-- Registra una entrada.
+--   * Sin p_check_in usa la hora del servidor (NTP, RF-03); con hora (registro hecho sin
+--     internet) la valida: no futura, del mismo dia y de los ultimos 31 dias.
+--   * Sin p_shift_id elige el turno de ese dia; con turno verifica que sea de la persona y del dia.
+--   * El estado lo calcula el servidor. Solo la responsable (p_trusted) puede fijarlo, por
+--     ejemplo para registrar una falta.
+DROP FUNCTION IF EXISTS add_attendance(UUID, UUID, DATE, TIMESTAMPTZ, status_of_attendance, TEXT, UUID, TEXT);
+CREATE OR REPLACE FUNCTION add_attendance(
+    p_user_id UUID, p_shift_id UUID, p_attendance_date DATE, p_check_in TIMESTAMPTZ,
+    p_status status_of_attendance, p_notes TEXT, p_registered_by UUID, p_uuid TEXT,
+    p_trusted BOOLEAN DEFAULT FALSE, p_location_review BOOLEAN DEFAULT FALSE
+)
+RETURNS UUID
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_check_in TIMESTAMPTZ;
+    v_date DATE;
+    v_shift_id UUID;
+    v_status status_of_attendance;
+    v_attendance_id UUID;
+BEGIN
+    IF p_trusted AND p_status = 'Absent' THEN
+        v_check_in := NULL;
+    ELSE
+        v_check_in := COALESCE(p_check_in, now());
+        IF v_check_in > now() + INTERVAL '5 minutes' THEN
+            RAISE EXCEPTION 'La hora de entrada no puede estar en el futuro';
+        END IF;
+    END IF;
+
+    v_date := COALESCE(p_attendance_date, (COALESCE(v_check_in, now()) AT TIME ZONE 'America/Monterrey')::date);
+    IF v_check_in IS NOT NULL AND (v_check_in AT TIME ZONE 'America/Monterrey')::date <> v_date THEN
+        RAISE EXCEPTION 'La hora de entrada no corresponde a la fecha del registro';
+    END IF;
+    IF v_date > local_today() OR v_date < local_today() - 31 THEN
+        RAISE EXCEPTION 'Solo se pueden registrar asistencias de hoy o de los últimos 31 días';
+    END IF;
+
+    IF p_shift_id IS NULL THEN
+        v_shift_id := shift_for_day(p_user_id, v_date);
+        IF v_shift_id IS NULL THEN
+            RAISE EXCEPTION 'No hay un turno asignado para ese día';
+        END IF;
+    ELSE
+        SELECT s.shift_id INTO v_shift_id
+        FROM shift s
+        WHERE s.shift_id = p_shift_id AND s.user_id = p_user_id
+          AND (s.is_active OR s.valid_until IS NOT NULL)
+          AND s.workday = EXTRACT(DOW FROM v_date)::smallint
+          AND (s.valid_from IS NULL OR s.valid_from <= v_date)
+          AND (s.valid_until IS NULL OR s.valid_until >= v_date);
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'El turno no corresponde a esa persona o a ese día';
+        END IF;
+    END IF;
+
+    v_status := CASE
+        WHEN p_trusted AND p_status IS NOT NULL THEN p_status
+        ELSE classify_arrival(v_shift_id, v_date, v_check_in)
+    END;
+
+    INSERT INTO attendance (user_id, shift_id, attendance_date, check_in, status, notes, registered_by, uuid, location_review)
+    VALUES (p_user_id, v_shift_id, v_date, v_check_in, v_status, p_notes, p_registered_by, p_uuid, p_location_review)
+    RETURNING attendance_id INTO v_attendance_id;
+    RETURN v_attendance_id;
+END;
+$$;
+
+-- Registra la salida en la entrada abierta de ese dia. Si sale antes de su hora (menos la
+-- tolerancia) y habia llegado a tiempo, queda como "Left Early".
+CREATE OR REPLACE FUNCTION register_checkout(p_user_id UUID, p_date DATE, p_check_out TIMESTAMPTZ)
+RETURNS UUID
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_check_out TIMESTAMPTZ := COALESCE(p_check_out, now());
+    v_date DATE;
+    v_attendance attendance%ROWTYPE;
+    v_exit_at TIMESTAMPTZ;
+    v_low_delay INT;
+BEGIN
+    IF v_check_out > now() + INTERVAL '5 minutes' THEN
+        RAISE EXCEPTION 'La hora de salida no puede estar en el futuro';
+    END IF;
+    v_date := COALESCE(p_date, (v_check_out AT TIME ZONE 'America/Monterrey')::date);
+
+    SELECT a.* INTO v_attendance
+    FROM attendance a
+    WHERE a.user_id = p_user_id AND a.attendance_date = v_date
+      AND a.check_in IS NOT NULL AND a.check_out IS NULL
+    ORDER BY a.check_in DESC
+    LIMIT 1
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'No hay una entrada abierta para registrar la salida';
+    END IF;
+    IF v_check_out <= v_attendance.check_in THEN
+        RAISE EXCEPTION 'La salida debe ser posterior a la entrada';
+    END IF;
+
+    SELECT (v_date + s.exit_hour) AT TIME ZONE 'America/Monterrey', d.low_delay
+    INTO v_exit_at, v_low_delay
+    FROM shift s
+    JOIN area a ON a.area_id = s.area_id
+    JOIN daycare d ON d.daycare_id = a.daycare_id
+    WHERE s.shift_id = v_attendance.shift_id;
+
+    UPDATE attendance
+    SET check_out = v_check_out,
+        status = CASE
+            WHEN status = 'Attended' AND v_check_out < v_exit_at - make_interval(mins => v_low_delay) THEN 'Left Early'::status_of_attendance
+            ELSE status
+        END
+    WHERE attendance_id = v_attendance.attendance_id;
+    RETURN v_attendance.attendance_id;
+END;
+$$;
+
+-- Corrige una asistencia. Sin estado explicito se recalcula con la nueva hora de entrada.
 CREATE OR REPLACE FUNCTION modify_attendance(p_attendance_id UUID, p_check_in TIMESTAMPTZ, p_check_out TIMESTAMPTZ, p_status status_of_attendance, p_notes TEXT)
 RETURNS UUID
 LANGUAGE sql AS $$
-    UPDATE attendance SET check_in = p_check_in, check_out = p_check_out, status = p_status, notes = p_notes WHERE attendance_id = p_attendance_id
-    RETURNING attendance_id;
+    UPDATE attendance a
+    SET check_in = p_check_in,
+        check_out = p_check_out,
+        status = COALESCE(
+            p_status,
+            CASE WHEN p_check_in IS NULL THEN 'Absent'::status_of_attendance
+                 ELSE classify_arrival(a.shift_id, a.attendance_date, p_check_in) END
+        ),
+        notes = p_notes
+    WHERE a.attendance_id = p_attendance_id
+    RETURNING a.attendance_id;
+$$;
+
+-- Falta, retardo o incidencia registrada por la responsable para el dia de hoy.
+-- Falta y retardo crean o corrigen la asistencia (asi cuentan en las estadisticas);
+-- una incidencia de salud o conducta queda en el historial de la persona.
+CREATE OR REPLACE FUNCTION register_incidence(
+    p_user_id UUID, p_type TEXT, p_arrival TIME, p_category TEXT, p_notes TEXT, p_registered_by UUID
+)
+RETURNS UUID
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_date DATE := local_today();
+    v_shift_id UUID;
+    v_check_in TIMESTAMPTZ;
+    v_status status_of_attendance;
+    v_existing attendance%ROWTYPE;
+    v_id UUID;
+BEGIN
+    IF p_type = 'incident' THEN
+        INSERT INTO personnel_history (user_id, action, action_date, notes, changed_by)
+        VALUES (p_user_id, 'Incidencia', v_date, concat_ws(': ', p_category, p_notes), p_registered_by)
+        RETURNING personnel_history_id INTO v_id;
+        RETURN v_id;
+    END IF;
+
+    v_shift_id := shift_for_day(p_user_id, v_date);
+    IF v_shift_id IS NULL THEN
+        RAISE EXCEPTION 'Esta persona no tiene turno hoy';
+    END IF;
+
+    SELECT a.* INTO v_existing
+    FROM attendance a
+    WHERE a.shift_id = v_shift_id AND a.attendance_date = v_date
+    FOR UPDATE;
+
+    IF p_type = 'absence' THEN
+        v_check_in := CASE WHEN FOUND THEN v_existing.check_in END;
+        v_status := 'Absent';
+    ELSIF p_type = 'delay' THEN
+        IF p_arrival IS NULL THEN
+            RAISE EXCEPTION 'Indica la hora de llegada';
+        END IF;
+        v_check_in := (v_date + p_arrival) AT TIME ZONE 'America/Monterrey';
+        IF v_check_in > now() + INTERVAL '5 minutes' THEN
+            RAISE EXCEPTION 'La hora de llegada no puede estar en el futuro';
+        END IF;
+        v_status := classify_arrival(v_shift_id, v_date, v_check_in);
+    ELSE
+        RAISE EXCEPTION 'Tipo de incidencia inválido';
+    END IF;
+
+    IF v_existing.attendance_id IS NOT NULL THEN
+        UPDATE attendance SET check_in = v_check_in, status = v_status, notes = p_notes
+        WHERE attendance_id = v_existing.attendance_id;
+        INSERT INTO personnel_history (user_id, action, action_date, notes, changed_by)
+        VALUES (p_user_id, 'Corrección de asistencia', v_date,
+                CASE p_type WHEN 'absence' THEN 'Registrada como falta' ELSE 'Registrado retardo' END
+                    || COALESCE('. ' || p_notes, ''),
+                p_registered_by);
+        RETURN v_existing.attendance_id;
+    END IF;
+
+    INSERT INTO attendance (user_id, shift_id, attendance_date, check_in, status, notes, registered_by, uuid)
+    VALUES (p_user_id, v_shift_id, v_date, v_check_in, v_status, p_notes, p_registered_by, gen_random_uuid()::text)
+    RETURNING attendance_id INTO v_id;
+    RETURN v_id;
+END;
+$$;
+
+-- Baja en un solo paso (RF-11, RF-23): desactiva la cuenta, cierra sus turnos el ultimo dia
+-- (los reportes conservan lo trabajado hasta entonces) y registra el motivo.
+CREATE OR REPLACE FUNCTION deactivate_user(p_user_id UUID, p_last_day DATE, p_reason TEXT, p_changed_by UUID)
+RETURNS UUID
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF p_last_day > local_today() THEN
+        RAISE EXCEPTION 'El último día no puede estar en el futuro';
+    END IF;
+
+    UPDATE users SET is_active = FALSE, updated_at = now()
+    WHERE user_id = p_user_id AND is_active;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'La persona ya está dada de baja';
+    END IF;
+
+    UPDATE shift
+    SET valid_until = p_last_day, is_active = FALSE, updated_at = now()
+    WHERE user_id = p_user_id AND is_active
+      AND (valid_until IS NULL OR valid_until > p_last_day);
+
+    INSERT INTO personnel_history (user_id, action, action_date, notes, changed_by)
+    VALUES (p_user_id, 'Terminated', p_last_day, p_reason, p_changed_by);
+
+    RETURN p_user_id;
+END;
 $$;
 
 -- get attendance in a daycare in the current shift, returns who are in the daycare now
@@ -583,11 +852,12 @@ $$;
 
 -- ATTENDANCE
 
+DROP FUNCTION IF EXISTS get_user_attendance_details(UUID, DATE, DATE);
 CREATE OR REPLACE FUNCTION get_user_attendance_details(p_user_id UUID, p_from DATE, p_to DATE)
-RETURNS TABLE (attendance_id UUID, attendance_date DATE, check_in TIMESTAMPTZ, check_out TIMESTAMPTZ, status status_of_attendance, notes TEXT, registered_by UUID, registered_by_name TEXT)
+RETURNS TABLE (attendance_id UUID, attendance_date DATE, check_in TIMESTAMPTZ, check_out TIMESTAMPTZ, status status_of_attendance, notes TEXT, registered_by UUID, registered_by_name TEXT, location_review BOOLEAN)
 LANGUAGE sql AS $$
     SELECT a.attendance_id, a.attendance_date, a.check_in, a.check_out, a.status, a.notes,
-           a.registered_by, r.name || ' ' || r.lastname
+           a.registered_by, r.name || ' ' || r.lastname, a.location_review
     FROM attendance a
     JOIN users r ON r.user_id = a.registered_by
     WHERE a.user_id = p_user_id AND a.attendance_date BETWEEN p_from AND p_to
@@ -595,11 +865,12 @@ LANGUAGE sql AS $$
 $$;
 
 -- every attendance record of daycare
+DROP FUNCTION IF EXISTS get_daycare_attendance_details(UUID, DATE);
 CREATE OR REPLACE FUNCTION get_daycare_attendance_details(p_daycare_id UUID, p_date DATE)
-RETURNS TABLE (attendance_id UUID, user_id UUID, name TEXT, lastname TEXT, area_name TEXT, check_in TIMESTAMPTZ, check_out TIMESTAMPTZ, status status_of_attendance, registered_by UUID, registered_by_name TEXT)
+RETURNS TABLE (attendance_id UUID, user_id UUID, name TEXT, lastname TEXT, area_name TEXT, check_in TIMESTAMPTZ, check_out TIMESTAMPTZ, status status_of_attendance, registered_by UUID, registered_by_name TEXT, location_review BOOLEAN)
 LANGUAGE sql AS $$
     SELECT a.attendance_id, u.user_id, u.name, u.lastname, ar.name,
-           a.check_in, a.check_out, a.status, a.registered_by, r.name || ' ' || r.lastname
+           a.check_in, a.check_out, a.status, a.registered_by, r.name || ' ' || r.lastname, a.location_review
     FROM attendance a
     JOIN shift s ON s.shift_id = a.shift_id
     JOIN area ar ON ar.area_id = s.area_id
@@ -660,13 +931,6 @@ $$;
 -- REPORTES DE DIRECCION
 -- Estados de persona: on_time, minor_delay, major_delay, absent, pending
 
--- fecha américa/mty
-CREATE OR REPLACE FUNCTION local_today()
-RETURNS DATE
-LANGUAGE sql STABLE AS $$
-    SELECT (now() AT TIME ZONE 'America/Monterrey')::date;
-$$;
-
 -- Nivel de cobertura: critical si hay menos del 70%
 CREATE OR REPLACE FUNCTION coverage_level(p_present INT, p_required INT)
 RETURNS TEXT
@@ -695,7 +959,7 @@ LANGUAGE sql STABLE AS $$
                    CASE WHEN att.check_in IS NOT NULL
                          AND EXTRACT(EPOCH FROM (att.check_in
                                - ((days.d + s.entry_hour) AT TIME ZONE 'America/Monterrey'))) / 60
-                             > dc.medium_delay
+                             >= dc.medium_delay
                         THEN 'major_delay' ELSE 'minor_delay' END
                ELSE 'on_time'
            END,
@@ -707,15 +971,24 @@ LANGUAGE sql STABLE AS $$
                    - ((days.d + s.entry_hour) AT TIME ZONE 'America/Monterrey'))) / 60)::int)
            END
     FROM (SELECT p_from + n AS d FROM generate_series(0, p_to - p_from) AS n) days
+    -- Un turno desactivado sigue contando dentro de su vigencia (traslados, cambios de turno).
     JOIN shift s ON s.workday = EXTRACT(DOW FROM days.d)::smallint
-                AND s.is_active
+                AND (s.is_active OR s.valid_until IS NOT NULL)
                 AND (s.valid_from IS NULL OR s.valid_from <= days.d)
                 AND (s.valid_until IS NULL OR s.valid_until >= days.d)
-    JOIN users u ON u.user_id = s.user_id AND u.is_active
+    JOIN users u ON u.user_id = s.user_id
+    -- Quien ya fue dado de baja cuenta hasta su ultimo dia.
+    LEFT JOIN (
+        SELECT ph.user_id, max(ph.action_date) AS last_day
+        FROM personnel_history ph
+        WHERE ph.action = 'Terminated'
+        GROUP BY ph.user_id
+    ) term ON term.user_id = u.user_id
     JOIN area ar ON ar.area_id = s.area_id
     JOIN daycare dc ON dc.daycare_id = ar.daycare_id
     LEFT JOIN attendance att ON att.shift_id = s.shift_id AND att.attendance_date = days.d
-    WHERE (p_daycare_id IS NULL OR ar.daycare_id = p_daycare_id)
+    WHERE (u.is_active OR days.d <= term.last_day)
+      AND (p_daycare_id IS NULL OR ar.daycare_id = p_daycare_id)
       AND (p_user_id IS NULL OR s.user_id = p_user_id);
 $$;
 
@@ -1030,7 +1303,7 @@ LANGUAGE sql STABLE AS $$
     WHERE u.user_id = p_user_id;
 $$;
 
--- altas y bajas de users
+-- Historial de personal para Direccion (altas, bajas, traslados, correcciones, incidencias)
 CREATE OR REPLACE FUNCTION report_history(p_period TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql STABLE AS $$
@@ -1050,9 +1323,22 @@ BEGIN
     RETURN (
         SELECT jsonb_build_object('items', COALESCE(jsonb_agg(jsonb_build_object(
                    'id', h.personnel_history_id,
-                   'kind', CASE h.action WHEN 'Hired' THEN 'addition' ELSE 'removal' END,
-                   'description', (CASE h.action WHEN 'Hired' THEN 'Alta de ' ELSE 'Baja de ' END)
-                                  || u.name || ' ' || u.lastname,
+                   'kind', CASE h.action
+                       WHEN 'Hired' THEN 'addition'
+                       WHEN 'Terminated' THEN 'removal'
+                       WHEN 'Transferred' THEN 'transfer'
+                       WHEN 'Corrección de asistencia' THEN 'correction'
+                       WHEN 'Incidencia' THEN 'incident'
+                       ELSE 'update'
+                   END,
+                   'description', CASE h.action
+                       WHEN 'Hired' THEN 'Alta de '
+                       WHEN 'Terminated' THEN 'Baja de '
+                       WHEN 'Transferred' THEN 'Traslado de '
+                       WHEN 'Corrección de asistencia' THEN 'Corrección de asistencia de '
+                       WHEN 'Incidencia' THEN 'Incidencia de '
+                       ELSE h.action || ': '
+                   END || u.name || ' ' || u.lastname,
                    'daycare', dc.name,
                    'date', h.action_date,
                    'actor', cb.name || ' ' || cb.lastname,
@@ -1062,8 +1348,7 @@ BEGIN
         JOIN users u ON u.user_id = h.user_id
         JOIN daycare dc ON dc.daycare_id = u.daycare_id
         JOIN users cb ON cb.user_id = h.changed_by
-        WHERE h.action IN ('Hired', 'Terminated')
-          AND h.action_date BETWEEN v_from AND v_to
+        WHERE h.action_date BETWEEN v_from AND v_to
     );
 END;
 $$;
@@ -1130,7 +1415,7 @@ CREATE OR REPLACE FUNCTION report_export_movements(p_from DATE, p_to DATE, p_day
 RETURNS TABLE (action_date DATE, kind TEXT, person TEXT, daycare TEXT, actor TEXT, notes TEXT)
 LANGUAGE sql STABLE AS $$
     SELECT h.action_date,
-           CASE h.action WHEN 'Hired' THEN 'Alta' WHEN 'Terminated' THEN 'Baja' ELSE h.action END,
+           CASE h.action WHEN 'Hired' THEN 'Alta' WHEN 'Terminated' THEN 'Baja' WHEN 'Transferred' THEN 'Traslado' ELSE h.action END,
            u.name || ' ' || u.lastname,
            dc.name,
            cb.name || ' ' || cb.lastname,

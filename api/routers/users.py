@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from db import many, one
-from schemas import UserOut, UserProfileUpdate, UserRoleUpdate
+from schemas import DeactivateIn, UserOut, UserProfileUpdate, UserRoleUpdate
 from security import RequesterDep, UserResource, authorize, get_current_user
 
 router = APIRouter(prefix="/users", tags=["users"], dependencies=[Depends(get_current_user)])
@@ -35,10 +35,12 @@ def get_user(user_id: UUID, requester: RequesterDep):
     return one("get_user_by_id", user_id)
 
 
+# El puesto solo lo cambia la responsable; el estado nunca se cambia aqui (ver /deactivate).
 @router.put("/{user_id}")
 def update_user(user_id: UUID, b: UserProfileUpdate, requester: RequesterDep):
     authorize(requester, "update_user", load_user(user_id))
     current = one("get_user_by_id", user_id)
+    position_id = b.position_id if requester.role == "encargado" else current["position_id"]
     return one(
         "modify_user",
         user_id,
@@ -47,9 +49,16 @@ def update_user(user_id: UUID, b: UserProfileUpdate, requester: RequesterDep):
         b.lastname,
         b.email,
         current["role_id"],
-        b.position_id,
-        b.is_active,
+        position_id,
+        current["is_active"],
     )
+
+
+# Baja en un solo paso: desactiva, cierra turnos y deja el motivo en el historial.
+@router.post("/{user_id}/deactivate")
+def deactivate_user(user_id: UUID, b: DeactivateIn, requester: RequesterDep):
+    authorize(requester, "deactivate_user", load_user(user_id))
+    return {"user_id": one("deactivate_user", user_id, b.last_day, b.reason, requester.id)["deactivate_user"]}
 
 
 @router.put("/{user_id}/role")
