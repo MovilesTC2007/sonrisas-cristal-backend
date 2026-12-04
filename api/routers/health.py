@@ -6,8 +6,6 @@ from fastapi import APIRouter, HTTPException
 from db import DATABASE_URL
 
 logger = logging.getLogger(__name__)
-
-# Public: used by load balancers/orchestrators before a client ever has a token.
 router = APIRouter(tags=["health"])
 
 
@@ -30,6 +28,7 @@ def health_db():
 
 REQUIRED_FUNCTIONS = [
     "get_roles_description",
+    "get_roles",
     "get_position_description",
     "get_positions",
     "get_transfer_daycares",
@@ -74,6 +73,24 @@ REQUIRED_FUNCTIONS = [
     "get_user_history",
     "get_last_user_status",
     "get_daycare_personnel_history",
+    "local_today",
+    "shift_for_day",
+    "classify_arrival",
+    "register_checkout",
+    "register_incidence",
+    "deactivate_user",
+    "report_person_days",
+    "report_overview",
+    "report_daycares",
+    "report_statistics",
+    "report_history",
+    "report_daycare_summary",
+    "report_user_summary",
+    "report_export_attendance",
+    "report_export_incidents",
+    "report_export_turnover",
+    "report_export_movements",
+    "report_export_coverage",
 ]
 
 
@@ -82,10 +99,7 @@ def health_endpoints():
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT proname "
-                "FROM pg_proc p "
-                "JOIN pg_namespace n ON n.oid = p.pronamespace "
-                "WHERE n.nspname = 'public' AND proname = ANY(%s)",
+                "SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND proname = ANY(%s)",
                 (REQUIRED_FUNCTIONS,),
             )
             found = {r[0] for r in cur.fetchall()}

@@ -1,4 +1,4 @@
--- Read the pepper from its mounted secret instead of a PostgreSQL setting.
+-- Read the pepper from its mounted secret
 CREATE OR REPLACE FUNCTION get_password_pepper()
 RETURNS TEXT
 LANGUAGE sql
@@ -10,38 +10,48 @@ $$;
 
 REVOKE ALL ON FUNCTION get_password_pepper() FROM PUBLIC;
 
--- Redeem an invitation and create its user.
+-- Redeem an invitation and create its user
+-- La cuenta nace activa (sin eso no podria iniciar sesion), guarda la aceptacion del
+-- aviso de privacidad y deja el alta en el historial para los reportes de rotacion.
 CREATE OR REPLACE FUNCTION redeem_invitation_code(p_code TEXT, p_email TEXT, p_password TEXT)
 RETURNS UUID
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
-    WITH invitation AS (
-        DELETE FROM invitation_code ic
-        WHERE ic.code = upper(p_code) AND ic.expires_at > now()
-        RETURNING ic.daycare_id, ic.role_id, ic.position_id, ic.name, ic.lastname, ic.is_active
-    )
-    INSERT INTO users (daycare_id, name, lastname, password_hash, email, role_id, position_id, is_active)
-    SELECT
-        invitation.daycare_id, invitation.name, invitation.lastname,
+DECLARE
+    v_invitation invitation_code%ROWTYPE;
+    v_user_id UUID;
+BEGIN
+    DELETE FROM invitation_code ic
+    WHERE ic.code = upper(p_code) AND ic.expires_at > now()
+    RETURNING ic.* INTO v_invitation;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO users (daycare_id, name, lastname, password_hash, email, role_id, position_id, is_active, privacy_accepted_at)
+    VALUES (
+        v_invitation.daycare_id, v_invitation.name, v_invitation.lastname,
         crypt(encode(hmac(p_password, get_password_pepper(), 'sha256'), 'base64'), gen_salt('bf', 12)),
-        p_email, invitation.role_id, invitation.position_id, invitation.is_active
-    FROM invitation
-    RETURNING user_id;
+        p_email, v_invitation.role_id, v_invitation.position_id, TRUE, now()
+    )
+    RETURNING user_id INTO v_user_id;
+
+    INSERT INTO personnel_history (user_id, action, action_date, notes, changed_by)
+    VALUES (v_user_id, 'Hired', local_today(), 'Alta con código de invitación', COALESCE(v_invitation.created_by, v_user_id));
+
+    RETURN v_user_id;
+END;
 $$;
 
--- Authenticate an active user by email and password.
+-- Authenticate an active user by email and password
 CREATE OR REPLACE FUNCTION authenticate(p_email TEXT, p_password TEXT)
 RETURNS UUID
 LANGUAGE sql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
-    -- LEFT JOIN + COALESCE(..., gen_salt(...)) makes crypt() run the same
-    -- expensive bcrypt computation whether or not the email exists, so a
-    -- non-existent email can't be told apart from a wrong password by timing.
-    -- lower() on both sides matches the case-insensitive unique index on email.
     SELECT u.user_id
     FROM (SELECT 1) AS probe
     LEFT JOIN users u ON lower(u.email) = lower(p_email) AND u.is_active = TRUE
@@ -51,7 +61,7 @@ AS $$
     ) = u.password_hash;
 $$;
 
--- Create a user and hash the password with the mounted pepper.
+-- Create a user
 CREATE OR REPLACE FUNCTION add_user(
     p_daycare_id UUID, p_name TEXT, p_lastname TEXT, p_password TEXT,
     p_email TEXT, p_role_id UUID, p_position_id UUID, p_is_active BOOLEAN

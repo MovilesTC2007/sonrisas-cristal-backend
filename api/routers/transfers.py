@@ -11,11 +11,4 @@ router = APIRouter(prefix="/transfers", tags=["transfers"], dependencies=[Depend
 def transfer_personnel(body: TransferIn, requester: RequesterDep):
     target = UserResource(**one("get_user_resource", body.user_id))
     authorize(requester, "transfer_personnel", target)
-    return one(
-        "transfer_personnel",
-        body.user_id,
-        target.daycare_id,
-        body.destination_daycare_id,
-        body.destination_area_id,
-        requester.id,
-    )
+    return one("transfer_personnel", body.user_id, target.daycare_id, body.destination_daycare_id, body.destination_area_id, requester.id)

@@ -1,8 +1,3 @@
--- POSTGRESQL
--- NOTE: Snake case and lowercase names for identities on this database
-
--- CREATE EXTENSION IF NOT EXISTS btree_gist; -- needed for the EXCLUDE constraint on shift (overlap check)
-
 DROP TABLE IF EXISTS personnel_history CASCADE;
 DROP TABLE IF EXISTS attendance CASCADE;
 DROP TABLE IF EXISTS shift CASCADE;
@@ -14,16 +9,12 @@ DROP TABLE IF EXISTS daycare CASCADE;
 DROP TABLE IF EXISTS positions CASCADE;
 DROP TABLE IF EXISTS roles CASCADE;
 
-
--- For security reasons we decided to use UUIDs instead of INT and in the version v4 
--- because they are generated randomly and are not sequential, making it harder to guess the next value.
-
-CREATE TABLE roles( -- Encargado, director, empleado, which is the hierarchy in the app permissions
+CREATE TABLE roles(
     role_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     description TEXT NOT NULL UNIQUE
 );
 
-CREATE TABLE positions( -- Exact charge for the person
+CREATE TABLE positions(
     position_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     description TEXT NOT NULL UNIQUE
 );
@@ -32,16 +23,16 @@ CREATE TABLE daycare (
     daycare_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
     address TEXT NOT NULL,
-    tolerance_minutes INT NOT NULL DEFAULT 5,
+    -- Minutos de retraso: < low_delay a tiempo, < medium_delay retardo menor,
+    -- < absence retardo mayor, desde absence es falta (RF-06, editable por la responsable).
     low_delay INT NOT NULL DEFAULT 5,
     medium_delay INT NOT NULL DEFAULT 15,
     absence INT NOT NULL DEFAULT 30,
-    -- Geolocalizacion de la estancia para validar el registro de asistencia
-    -- en rango (issue #30). latitude/longitude son opcionales: una estancia
-    -- puede existir sin coordenadas cargadas todavia.
     latitude NUMERIC(9, 6),
     longitude NUMERIC(9, 6),
-    geofence_radius_meters INT NOT NULL DEFAULT 150 CHECK (geofence_radius_meters > 0)
+    geofence_radius_meters INT NOT NULL DEFAULT 150 CHECK (geofence_radius_meters > 0),
+
+    CHECK (low_delay >= 0 AND low_delay <= medium_delay AND medium_delay <= absence)
 );
 
 CREATE TABLE area(
@@ -64,6 +55,7 @@ CREATE TABLE invitation_code(
     is_active BOOLEAN NOT NULL DEFAULT FALSE,
     expires_at TIMESTAMP NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_by uuid, -- quien genero el codigo; FK abajo porque users se crea despues
 
     FOREIGN KEY (daycare_id) REFERENCES daycare(daycare_id) ON DELETE RESTRICT
 ); 
@@ -78,24 +70,27 @@ CREATE TABLE users(
     role_id uuid REFERENCES roles(role_id), -- Encargado, director, empleado
     position_id uuid REFERENCES positions(position_id),
     is_active BOOLEAN DEFAULT FALSE,
+    privacy_accepted_at TIMESTAMPTZ, -- aceptacion del aviso de privacidad al crear la cuenta (RF-15)
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 
     FOREIGN KEY (daycare_id) REFERENCES daycare(daycare_id) ON DELETE RESTRICT
 );
 
--- Case-insensitive uniqueness: "Ana@x.com" and "ana@x.com" must be the same account.
+ALTER TABLE invitation_code
+    ADD FOREIGN KEY (created_by) REFERENCES users(user_id) ON DELETE SET NULL;
+
+
 CREATE UNIQUE INDEX users_email_lower_key ON users (lower(email));
 
--- Persistent JWT logout list (survives API restarts, shared across workers/containers).
--- Only jti is stored, never the token itself.
+-- Persistent JWT logout list
 CREATE TABLE revoked_token(
     jti TEXT PRIMARY KEY,
     expires_at TIMESTAMPTZ NOT NULL
 );
 
-CREATE TYPE types_of_requests AS ENUM ('Vacation', 'Sick Leave', 'Personal Leave'); -- Add more later
-CREATE TYPE status_of_requests AS ENUM ('Pending', 'Approved', 'Rejected'); -- Add more later
+CREATE TYPE types_of_requests AS ENUM ('Vacation', 'Sick Leave', 'Personal Leave');
+CREATE TYPE status_of_requests AS ENUM ('Pending', 'Approved', 'Rejected');
 CREATE TABLE requests(
     request_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL,
@@ -103,8 +98,8 @@ CREATE TABLE requests(
     status status_of_requests NOT NULL DEFAULT 'Pending',
     request_date TIMESTAMPTZ NOT NULL DEFAULT now(),
     resolved_at TIMESTAMPTZ DEFAULT NULL,
-    resolved_by uuid, -- who approved/rejected it
-    notes TEXT,  -- Justification, observations, permissions, etc
+    resolved_by uuid,
+    notes TEXT,
 
     FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE RESTRICT,
     FOREIGN KEY (resolved_by) REFERENCES users(user_id) ON DELETE SET NULL
@@ -112,29 +107,21 @@ CREATE TABLE requests(
 
 CREATE TABLE shift(
     shift_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    area_id uuid NOT NULL, -- Area where the user has to be
+    area_id uuid NOT NULL,
     user_id uuid NOT NULL,
     entry_hour TIME NOT NULL,
     exit_hour TIME NOT NULL,
-    workday SMALLINT NOT NULL CHECK (workday BETWEEN 0 AND 6), --0=Dom, 1=Lun... 6=Sab. One registry per day that each person has to work
+    workday SMALLINT NOT NULL CHECK (workday BETWEEN 0 AND 6),
     valid_from DATE,
     valid_until DATE,
     is_active BOOLEAN DEFAULT FALSE,
-    request_id uuid, -- approved rotation/shift-change request that produced this shift version, if any
+    request_id uuid,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 
     FOREIGN KEY (area_id) REFERENCES area(area_id) ON DELETE RESTRICT,
     FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE RESTRICT,
     FOREIGN KEY (request_id) REFERENCES requests(request_id) ON DELETE SET NULL
-
-    /* Take care of overlapping shifts
-    CONSTRAINT shift_no_overlap EXCLUDE USING gist (
-        user_id WITH =,
-        workday WITH =,
-        daterange(valid_from, valid_until, '[]') WITH &&
-    )
-    */
 );
 
 CREATE TYPE status_of_attendance AS ENUM ('Attended', 'Late', 'Absent', 'Left Early');
@@ -147,9 +134,12 @@ CREATE TABLE attendance(
     check_in TIMESTAMPTZ,
     check_out TIMESTAMPTZ,
     status status_of_attendance,
-    notes TEXT,  -- Justification, observations, permissions, etc
+    notes TEXT,
     registered_by uuid NOT NULL,
     uuid TEXT NOT NULL UNIQUE,
+    -- Fuera del radio de la estancia o sin ubicacion verificable: la responsable lo revisa.
+    -- No se guardan coordenadas (RNFS-04).
+    location_review BOOLEAN NOT NULL DEFAULT FALSE,
 
     FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE RESTRICT,
     FOREIGN KEY (shift_id) REFERENCES shift(shift_id) ON DELETE RESTRICT,
@@ -160,9 +150,9 @@ CREATE TABLE attendance(
 CREATE TABLE personnel_history(
     personnel_history_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id uuid NOT NULL,
-    action TEXT NOT NULL, -- Hired, Promoted, Demoted, Terminated, Role changed, Position changed, etc
+    action TEXT NOT NULL,
     action_date DATE NOT NULL,
-    notes TEXT,  -- Justification, observations, permissions, etc
+    notes TEXT,
     changed_by uuid NOT NULL,
 
     FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE RESTRICT,

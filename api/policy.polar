@@ -1,9 +1,6 @@
 # RULES BY ROLES
 # 'director', 'encargado', 'staff'
 
-# TEMPLATE
-# allow(requester: Requester, "", user: UserResource) if
-
 # USERS
 
 # get_user: allowed for directors, the encargado of the user's daycare, or the user themself
@@ -12,23 +9,22 @@ allow(requester: Requester, "get_user", user: UserResource) if
     or (requester.role = "encargado" and user.daycare_id = requester.daycare_id)
     or requester.id = user.user_id;
 
-# update_user: profile-only fields (name/lastname/email/position/is_active),
-# allowed for the encargado of the user's daycare or the user themself.
-# role_id and daycare_id are NOT part of this action's payload (see
-# UserProfileUpdate) precisely so this rule can stay self-serviceable
-# without becoming a privilege-escalation path.
+# update_user: for encargados of the same daycare or the user itself, it only includes profile (name/lastname/email/position/is_active)
 allow(requester: Requester, "update_user", user: UserResource) if
     (requester.role = "encargado" and user.daycare_id = requester.daycare_id)
     or requester.id = user.user_id;
 
-# update_user_role: changing a user's role (or reassigning their daycare) is
-# the sensitive operation update_user deliberately excludes. Director-only,
-# since this is also how a director turns an existing staff member into a
-# new encargado (responsable) of a daycare.
+# update_user_role: only the director can assign roles like new encargados
 allow(requester: Requester, "update_user_role", _user: UserResource) if
     requester.role = "director";
 
-# Transfers are limited to staff and to the responsible for their current daycare.
+# deactivate_user: only the encargado of the same daycare, and only for staff (RF-11)
+allow(requester: Requester, "deactivate_user", user: UserResource) if
+    requester.role = "encargado"
+    and user.role = "staff"
+    and requester.daycare_id = user.daycare_id;
+
+# transfer_personnel: only applicable to staff by a director or encargado from the same daycare
 allow(requester: Requester, "transfer_personnel", user: UserResource) if
     user.role = "staff"
     and (
@@ -39,13 +35,11 @@ allow(requester: Requester, "transfer_personnel", user: UserResource) if
 
 # DAYCARE
 
-# create_daycare: director-only; creating a daycare is an org-wide action,
-# not something scoped to an encargado's own daycare.
+# create_daycare: only director
 allow(requester: Requester, "create_daycare", _resource: Requester) if
     requester.role = "director";
 
-# list_daycares: directors use the global directory; encargados need the
-# catalog to select a transfer destination.
+# list_daycares: directors use the global directory and encargados need the catalog to select a transfer destination.
 allow(requester: Requester, "list_daycares", _resource: Requester) if
     requester.role = "director"
     or requester.role = "encargado";
@@ -60,13 +54,12 @@ allow(requester: Requester, "get_daycare_information", daycare: DaycareResource)
     (requester.role = "encargado" and requester.daycare_id = daycare.daycare_id)
     or requester.role = "director";
 
-# Area catalogs contain only destination-selection data, so encargados may
-# query areas outside their daycare without gaining access to its personnel.
+# get_transfer_destination_areas: catalog of area in or outside their daycares to transfer users
 allow(requester: Requester, "get_transfer_destination_areas", _daycare: DaycareResource) if
     requester.role = "director"
     or requester.role = "encargado";
 
-# update_daycare: allowed only for the encargado of the same daycare
+# update_daycare: only for the encargado of the same daycare
 allow(requester: Requester, "update_daycare", daycare: DaycareResource) if
     requester.role = "encargado" and requester.daycare_id = daycare.daycare_id;
 
@@ -90,13 +83,11 @@ allow(requester: Requester, "get_area_information", area: AreaResource) if
 
 # INVITATION CODE
 
-# create_invitation: an encargado may only invite new staff into their own
-# daycare (never another encargado or director); a director may only invite
-# new encargados (responsables) -- this is how the business rule "director
-# creates new responsables of each daycare" is implemented.
+# create invitation: encargado invites staff to its daycare
 allow(requester: Requester, "create_invitation", invitation: InvitationCodeResource) if
     requester.role = "encargado" and requester.daycare_id = invitation.daycare_id and invitation.role = "staff";
 
+# or if the director invites new encargado
 allow(requester: Requester, "create_invitation", invitation: InvitationCodeResource) if
     requester.role = "director" and invitation.role = "encargado";
 
@@ -113,9 +104,7 @@ allow(requester: Requester, "get_request", request: RequestResource) if
 allow(requester: Requester, "create_request", request: RequestResource) if
     requester.role = "staff" and requester.id = request.user_id;
 
-# resolve_request: approve/reject an existing request. Only someone with
-# authority over the requester's daycare may do this -- never the staff
-# member who filed it
+# resolve_request: director or encagado approves/rejects an existing request
 allow(requester: Requester, "resolve_request", request: RequestResource) if
     requester.role = "director"
     or (requester.role = "encargado" and requester.daycare_id = request.daycare_id);
@@ -136,7 +125,7 @@ allow(requester: Requester, "alter_shifts", shift: ShiftResource) if
 
 # ATTENDANCE
 
-# create_attendance: allowed for the encargado of the same daycare or the employee concerned
+# create_attendance: allowed for the encargado of the same daycare or the same employee
 allow(requester: Requester, "create_attendance", attendance: AttendanceResource) if
     (requester.role = "encargado" and requester.daycare_id = attendance.daycare_id)
     or requester.id = attendance.user_id;
@@ -148,14 +137,11 @@ allow(requester: Requester, "update_attendance", attendance: AttendanceResource)
 
 # PERSONNEL HISTORY
 
-# create_history: allowed only for the encargado of the same daycare. The
-# subject of the record is deliberately excluded here -- personnel history
-# is an HR record, not self-reported data; letting a user write their own
-# history entries would let them fabricate it.
+# create_history: encargado of daycare
 allow(requester: Requester, "create_history", history: HistoryResource) if
     requester.role = "encargado" and requester.daycare_id = history.daycare_id;
 
-# get_history: allowed for directors, the encargado of the same daycare, or the user concerned
+# get_history: allowed for directors, the encargado of the same daycare or the same employee
 allow(requester: Requester, "get_history", history: HistoryResource) if
     requester.role = "director"
     or (requester.role = "encargado" and requester.daycare_id = history.daycare_id)
@@ -165,10 +151,8 @@ allow(requester: Requester, "get_history", history: HistoryResource) if
 allow(requester: Requester, "update_history", history: HistoryResource) if
     requester.role = "encargado" and requester.daycare_id = history.daycare_id;
 
-# REPORTS (Dirección)
+# REPORTS
 
-# get_reports: every aggregate/report endpoint for the Dirección screens
-# (overview, statistics, daycare list/summary, user summary, history).
-# Director-only: these span all daycares, never scoped to an encargado.
+# get_reports: director gets a complete report of the daycares
 allow(requester: Requester, "get_reports", _resource: Requester) if
     requester.role = "director";

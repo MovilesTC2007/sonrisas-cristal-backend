@@ -12,7 +12,7 @@ router = APIRouter(prefix="/reports", tags=["reports"], dependencies=[Depends(ge
 
 Period = Literal["today", "week", "month"]
 
-# Un trimestre: suficiente para reportes de Dirección sin generar archivos enormes.
+# Fix report registers to 3 months ago
 MAX_EXPORT_DAYS = 93
 
 
@@ -22,16 +22,12 @@ def overview(requester: RequesterDep):
     return one("report_overview")["report_overview"]
 
 
-# GET /daycares ya existe en daycares.py con otra forma (lista simple con geolocalizacion,
-# issue #30); el resumen con cobertura de hoy para el dashboard de Direccion vive aqui para
-# no pisar esa ruta.
 @router.get("/daycares")
 def report_daycares(requester: RequesterDep):
     authorize(requester, "get_reports", requester)
     return one("report_daycares")["report_daycares"]
 
 
-# ref = cualquier fecha dentro de la semana o mes a consultar (por defecto, hoy).
 @router.get("/statistics")
 def statistics(requester: RequesterDep, period: Period = "today", ref: date | None = None):
     authorize(requester, "get_reports", requester)
@@ -55,12 +51,11 @@ def export_report(
 ):
     authorize(requester, "get_reports", requester)
 
-    # Nunca se reporta el futuro: el fin se recorta a hoy (zona del negocio).
     date_to = min(date_to, one("local_today")["local_today"])
     if date_from > date_to:
         raise HTTPException(status_code=400, detail="La fecha de inicio debe ser anterior a la fecha de fin")
     if (date_to - date_from).days + 1 > MAX_EXPORT_DAYS:
-        raise HTTPException(status_code=400, detail=f"El periodo máximo es de {MAX_EXPORT_DAYS} días")
+        raise HTTPException(status_code=400, detail=f"Periodo máximo es de {MAX_EXPORT_DAYS} días")
 
     daycare_name = one("get_daycare_by_id", daycare_id, detail="Estancia no encontrada")["name"] if daycare_id else None
     rows = many(REPORTS[report_type].sql, date_from, date_to, daycare_id)

@@ -10,16 +10,12 @@ API backend for Sonrisas de Cristal, daycare organization. It powers the
 authentication, invitations/onboarding, shift scheduling, attendance,
 leave/vacation requests, and personnel history.
 
-**New to this repo?** Setup, running the stack, accessing each service,
-tests, and troubleshooting all live in **[DEVELOPMENT.md](DEVELOPMENT.md)**.
-This README covers what the system is and why it's built the way it is.
-
 ## Table of contents
 
 - [Architecture](#architecture)
-- [Technical decisions](#technical-decisions-the-why-not-just-the-what)
+- [Technical decisions](#technical-decisions)
 - [Screenshots](#screenshots)
-- [CI/CD](#cicd--whats-there-and-whats-not)
+- [CI/CD](#cicd)
 - [Tech stack](#tech-stack)
 
 ## About
@@ -69,7 +65,7 @@ Nothing except Nginx is reachable from outside the Docker network:
 the local-development override. Every service communicates by Docker
 Compose service name over an internal bridge network.
 
-## Technical decisions (the "why", not just the "what")
+## Technical decisions
 
 **Access control is ABAC, not a pile of `if role == "director"` checks.**
 There are three roles — director, encargado (daycare supervisor), and
@@ -127,15 +123,17 @@ required.
 
 ## Screenshots
 
+The images are hosted as GitHub attachments, not in the repository.
+
 **Swagger / API docs** (`/docs`)
 
-`[ screenshot pending ]`
+![Swagger UI con la documentación interactiva de la API](https://github.com/user-attachments/assets/760d9f55-d53f-4278-bade-e6c7da6cca44)
 
 **Grafana dashboard**
 
-`[ screenshot pending ]`
+![Dashboard de Grafana con métricas de la API y PostgreSQL](https://github.com/user-attachments/assets/b466928b-a5e5-4112-9f53-c501973377c9)
 
-## CI/CD — what's there and what's not
+## CI/CD
 
 Four GitHub Actions workflows run on every push and pull request:
 `linter.yml` (ruff), `tests.yml` (the pytest policy suite — 69 cases

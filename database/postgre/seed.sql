@@ -1,13 +1,6 @@
--- POSTGRESQL
--- Seed data for local/dev use. Run this AFTER tables.sql, against the same fresh database.
--- Lookups use natural keys (names/emails) instead of hardcoded ids, since IDENTITY ids
--- depend on insertion order and shouldn't be assumed.
-
 BEGIN;
 
--- ---------------------------------------------------------------------------
 -- roles / positions
--- ---------------------------------------------------------------------------
 INSERT INTO roles (description) VALUES
     ('director'),
     ('encargado'),
@@ -20,12 +13,11 @@ INSERT INTO positions (description) VALUES
     ('limpieza'),
     ('asistente');
 
--- ---------------------------------------------------------------------------
 -- daycare / area
--- ---------------------------------------------------------------------------
-INSERT INTO daycare (name, address, tolerance_minutes) VALUES
-    ('Sonrisas Cristal - Apodaca', 'Av. Apodaca 123, Apodaca', 10),
-    ('Sonrisas Cristal - Norte', 'Calle Pino 45, Monterrey', 5);
+-- Coordenadas aproximadas de prueba para validar la geocerca (issue #30).
+INSERT INTO daycare (name, address, low_delay, latitude, longitude) VALUES
+    ('Sonrisas Cristal - Apodaca', 'Av. Apodaca 123, Apodaca', 10, 25.781800, -100.188600),
+    ('Sonrisas Cristal - Norte', 'Calle Pino 45, Monterrey', 5, 25.686600, -100.316100);
 
 INSERT INTO area (daycare_id, name, minimum_active_staff)
 SELECT daycare_id, 'Lactantes', 2 FROM daycare WHERE name = 'Sonrisas Cristal - Apodaca'
@@ -38,12 +30,7 @@ SELECT daycare_id, 'Lactantes', 1 FROM daycare WHERE name = 'Sonrisas Cristal - 
 UNION ALL
 SELECT daycare_id, 'Maternal', 1 FROM daycare WHERE name = 'Sonrisas Cristal - Norte';
 
--- ---------------------------------------------------------------------------
 -- invitation codes
--- ---------------------------------------------------------------------------
--- name/lastname/position_id/is_active are the predefined fields the invitee
--- inherits on redemption (see redeem_invitation_code); the invitee only ever
--- supplies their own email/password.
 INSERT INTO invitation_code (daycare_id, code, role_id, position_id, name, lastname, is_active, expires_at)
 SELECT d.daycare_id, 'ABC123', r.role_id, p.position_id, 'Lucía', 'Torres', TRUE, now() + INTERVAL '30 days'
 FROM daycare d, roles r, positions p
@@ -53,16 +40,7 @@ SELECT d.daycare_id, 'NORTE1', r.role_id, p.position_id, 'Valeria', 'Cruz', TRUE
 FROM daycare d, roles r, positions p
 WHERE d.name = 'Sonrisas Cristal - Norte' AND r.description = 'staff' AND p.description = 'asistente';
 
--- ---------------------------------------------------------------------------
 -- users
--- NOTE: password_hash values below are placeholder strings, NOT real bcrypt
--- hashes of any actual password. Replace with real hashes if you need to log
--- in through the app using this seed.
--- ---------------------------------------------------------------------------
--- Seed users through add_user() so hashes are properly peppered + salted.
--- All seed users share the dev password 'Test1234!'. Development only.
--- Requires: schema -> functions.sql -> password-functions.sql -> this file.
-
 SELECT add_user(
     (SELECT daycare_id FROM daycare WHERE name = 'Sonrisas Cristal - Apodaca'),
     'Laura', 'Gómez', 'Test1234!', 'laura.gomez@sonrisascristal.com',
@@ -112,9 +90,7 @@ SELECT add_user(
     (SELECT position_id FROM positions WHERE description = 'profesor'),
     TRUE);
     
--- ---------------------------------------------------------------------------
--- shift (Mon-Fri, workday 1..5, open-ended — valid_until NULL means "current")
--- ---------------------------------------------------------------------------
+-- shift
 INSERT INTO shift (area_id, user_id, entry_hour, exit_hour, workday, valid_from, valid_until, is_active)
 SELECT a.area_id, u.user_id, '08:00'::time, '16:00'::time, wd.workday, CURRENT_DATE - 30, NULL::date, TRUE
 FROM users u
@@ -140,13 +116,7 @@ JOIN area a ON a.name = 'Lactantes' AND a.daycare_id = u.daycare_id
 CROSS JOIN generate_series(1, 5) AS wd(workday)
 WHERE u.email = 'jorge.salinas@sonrisascristal.com';
 
--- ---------------------------------------------------------------------------
 -- attendance
--- shift_id is resolved by matching the user's shift whose workday equals the
--- day-of-week of attendance_date (Postgres EXTRACT(DOW ...) uses the same
--- 0=Sun..6=Sat convention as the workday column).
--- uuid is now required (NOT NULL UNIQUE); generated per row.
--- ---------------------------------------------------------------------------
 INSERT INTO attendance (user_id, shift_id, attendance_date, check_in, check_out, status, notes, registered_by, uuid)
 SELECT u.user_id, s.shift_id, d.attendance_date, d.check_in, d.check_out, d.status, d.notes, u.user_id, gen_random_uuid()::text
 FROM users u
@@ -181,9 +151,7 @@ JOIN LATERAL (
 JOIN shift s ON s.user_id = u.user_id AND s.workday = EXTRACT(DOW FROM d.attendance_date)::smallint
 WHERE u.email = 'jorge.salinas@sonrisascristal.com';
 
--- ---------------------------------------------------------------------------
 -- requests
--- ---------------------------------------------------------------------------
 INSERT INTO requests (user_id, type, status, request_date, resolved_at, resolved_by, notes)
 SELECT u.user_id, 'Sick Leave'::types_of_requests, 'Approved'::status_of_requests,
        now() - INTERVAL '5 days', now() - INTERVAL '4 days', admin.user_id, 'Permiso médico'
@@ -200,9 +168,7 @@ SELECT u.user_id, 'Vacation'::types_of_requests, 'Rejected'::status_of_requests,
 FROM users u, users admin
 WHERE u.email = 'sofia.ramirez@sonrisascristal.com' AND admin.email = 'laura.gomez@sonrisascristal.com';
 
--- ---------------------------------------------------------------------------
--- personnel_history (previous_value / new_value ya no existen; se pasan a notes)
--- ---------------------------------------------------------------------------
+-- personnel_history
 INSERT INTO personnel_history (user_id, action, action_date, notes, changed_by)
 SELECT u.user_id, 'Hired', CURRENT_DATE - 30, 'Alta inicial. Puesto: profesor', admin.user_id
 FROM users u, users admin
@@ -231,36 +197,18 @@ WHERE u.email = 'jorge.salinas@sonrisascristal.com' AND admin.email = 'patricia.
 COMMIT;
 
 
-
--- =====================================================================
--- DATOS DUMMY (simulacion) - Directorio nacional de estancias
--- Agregado al seed base. Se corre solo al crear el contenedor de la BD,
--- despues del seed base de arriba y antes de 04-api-role.sql.
---
--- 115 estancias (directorio nacional) x 12 empleados c/u = 1,380 usuarios.
--- Por estancia: 1 encargada (role=encargado) + 11 staff en 4 areas
--- (Lactantes, Maternal, Preescolar, Apoyo); 1 staff inactivo (baja).
--- Turnos Lun-Vie para cada empleado activo en su area.
--- Reportes por estancia (para revisar por el administrador/encargado):
---   * 1 solicitud (requests) en estado Pending creada por un empleado.
---   * 1 registro de historial (personnel_history) tipo reporte de rotacion,
---     con la encargada como changed_by.
--- Password de todos los usuarios dummy: 'Test1234!' (solo desarrollo).
--- Usa las funciones del backend: add_daycare, add_area, add_user, add_shift.
--- =====================================================================
+-- Dummy extra data
 
 BEGIN;
 
--- roles / positions (idempotente: ya existen por el seed base de arriba)
+-- roles/positions
 INSERT INTO roles (description) VALUES ('director'),('encargado'),('staff')
     ON CONFLICT (description) DO NOTHING;
 INSERT INTO positions (description) VALUES
     ('director'),('encargado'),('profesor'),('limpieza'),('asistente')
     ON CONFLICT (description) DO NOTHING;
 
--- -------------------------------------------------------------------
--- Estancias (daycare)
--- -------------------------------------------------------------------
+-- Estancias
 CREATE TEMP TABLE tmp_dc(pin INT PRIMARY KEY, name TEXT, address TEXT) ON COMMIT DROP;
 INSERT INTO tmp_dc (pin, name, address) VALUES
     (1, 'Estancia Infantil Gotitas de amor', 'Estado de México (dirección no registrada)'),
@@ -379,10 +327,7 @@ INSERT INTO tmp_dc (pin, name, address) VALUES
     (114, 'ESTANCIA INFANTIL PANAMERICAN KIDS', 'Zaragoza 110, Congregación San Pedro, 67328 Santiago, N.L.'),
     (115, 'ESTANCIA INFANTIL PANAMERICAN KIDS LAS HADAS', 'CV39+PQ4, Santiago, N.L. (código Plus)');
 
--- -------------------------------------------------------------------
--- Empleados (users) + su turno base
--- area vacia / activo=false  => no se le generan turnos
--- -------------------------------------------------------------------
+-- Empleados
 CREATE TEMP TABLE tmp_emp(
     pin INT, seq INT, name TEXT, lastname TEXT, email TEXT,
     role TEXT, position TEXT, area TEXT, is_active BOOLEAN,
@@ -1770,9 +1715,7 @@ INSERT INTO tmp_emp (pin, seq, name, lastname, email, role, position, area, is_a
     (115, 1379, 'Alberto', 'Ramos Ortiz', 'alberto.ramos.1379@sonrisascristal.com', 'staff', 'limpieza', 'Apoyo', TRUE, '07:00', '15:00'),
     (115, 1380, 'Sergio', 'Morales Romero', 'sergio.morales.1380@sonrisascristal.com', 'staff', 'limpieza', NULL, FALSE, '07:00', '15:00');
 
--- -------------------------------------------------------------------
 -- Construccion: por cada estancia -> areas -> usuarios -> turnos
--- -------------------------------------------------------------------
 DO $$
 DECLARE
     d RECORD; e RECORD; a RECORD;
@@ -1809,8 +1752,6 @@ BEGIN
             END IF;
         END LOOP;
 
-        -- REPORTES por estancia (al menos uno, para revisar por el administrador)
-        -- 1 solicitud pendiente, creada por un empleado de la estancia
         IF v_staff IS NOT NULL THEN
             PERFORM add_request(
                 v_staff,
@@ -1827,7 +1768,6 @@ BEGIN
             );
         END IF;
 
-        -- 1 registro de historial (reporte de rotacion); el admin (encargada) es changed_by
         IF v_staff IS NOT NULL AND v_enc IS NOT NULL THEN
             PERFORM add_personnel_history(
                 v_staff,
@@ -1844,23 +1784,10 @@ END $$;
 
 COMMIT;
 
--- Verificacion rapida (opcional):
---   SELECT count(*) FROM daycare;   -- +115
---   SELECT count(*) FROM users;     -- +1380
---   SELECT count(*) FROM area;      -- +460
---   SELECT count(*) FROM shift;     -- +3025 por dia * ... (ver reporte)
 
 
 BEGIN;
 
--- ---------------------------------------------------------------------
--- 1) ASISTENCIAS de los ultimos 30 dias (incluido hoy)
---    Cada estancia tiene su propio "nivel de puntualidad" (60%-90% a tiempo),
---    asi el ranking y las estadisticas por estancia NO salen todas iguales.
---    Retardos: menor = 6-14 min, mayor = 16-28 min (umbrales de la estancia:
---    low_delay=5, medium_delay=15, absence=30).
---    Hoy solo se registra lo que ya "paso" a esta hora.
--- ---------------------------------------------------------------------
 WITH today AS (
     SELECT (now() AT TIME ZONE 'America/Mexico_City')::date AS d
 ),
@@ -1923,11 +1850,7 @@ WHERE t.d < (SELECT d FROM today)
            + interval '60 minutes' <= now())
 ON CONFLICT DO NOTHING;
 
--- ---------------------------------------------------------------------
--- 2) SOLICITUDES con variedad (aprobadas, rechazadas, pendientes)
---    Las resuelve el encargado de la misma estancia. Si la estancia no
---    tiene encargado, solo se crean las pendientes.
--- ---------------------------------------------------------------------
+-- SOLICITUDES
 INSERT INTO requests (user_id, type, status, request_date, resolved_at, resolved_by, notes)
 SELECT p.user_id, v.type::types_of_requests, v.status::status_of_requests,
        now() - make_interval(days => v.days_ago),
@@ -1954,12 +1877,7 @@ JOIN (VALUES
 WHERE (v.status = 'Pending' OR p.boss_id IS NOT NULL)
   AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.user_id = p.user_id AND q.notes = v.notes);
 
--- ---------------------------------------------------------------------
--- 3) HISTORIAL de personal
---    a) Alta ("Hired") para todo el personal activo que aun no tenga una.
---    b) Baja ("Terminated") para quien esta inactivo y no tenga una.
---    Lo registra el encargado de la estancia (o la propia persona si no hay).
--- ---------------------------------------------------------------------
+-- HISTORIAL
 INSERT INTO personnel_history (user_id, action, action_date, notes, changed_by)
 SELECT u.user_id, 'Hired',
        CURRENT_DATE - (30 + (hashtext(u.user_id::text) & 2147483647) % 300),
@@ -1980,10 +1898,7 @@ FROM users u
 WHERE NOT u.is_active
   AND NOT EXISTS (SELECT 1 FROM personnel_history h WHERE h.user_id = u.user_id AND h.action = 'Terminated');
 
--- ---------------------------------------------------------------------
--- 4) CODIGO DE INVITACION por estancia (para probar el alta de personal)
---    Codigo de 6 caracteres derivado del id de la estancia, siempre el mismo.
--- ---------------------------------------------------------------------
+-- CODIGO DE INVITACION
 INSERT INTO invitation_code (daycare_id, code, role_id, position_id, name, lastname, is_active, expires_at)
 SELECT d.daycare_id, 'C' || upper(substr(md5(d.daycare_id::text), 1, 5)),
        (SELECT role_id FROM roles WHERE description = 'staff'),
