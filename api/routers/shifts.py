@@ -8,14 +8,12 @@ from security import AreaResource, RequesterDep, ShiftResource, UserResource, au
 
 router = APIRouter(prefix="/shifts", tags=["shifts"], dependencies=[Depends(get_current_user)])
 
+# Translator: shift_id to ShiftResource
 def load_shift(shift_id: UUID) -> ShiftResource:
     return ShiftResource(**one("get_shift_resource", shift_id))
 
 
 def _authorize_target(requester, b: ShiftIn) -> None:
-    """Checks the *new* user_id/area_id a create or update is pointing at --
-    never trust that authorizing against an existing shift's old state is
-    enough, since the client can submit a different user_id/area_id."""
     target = UserResource(**one("get_user_resource", b.user_id))
     authorize(requester, "alter_shifts", ShiftResource(user_id=b.user_id, daycare_id=target.daycare_id))
     area = AreaResource(**one("get_area_resource", b.area_id))

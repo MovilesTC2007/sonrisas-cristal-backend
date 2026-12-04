@@ -6,10 +6,7 @@ from fastapi import APIRouter, HTTPException
 from db import DATABASE_URL
 
 logger = logging.getLogger(__name__)
-
-# Public: used by load balancers/orchestrators before a client ever has a token.
 router = APIRouter(tags=["health"])
-
 
 @router.get("/")
 def read_root():

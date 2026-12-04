@@ -9,6 +9,7 @@ from security import RequesterDep, RequestResource, UserResource, authorize, get
 
 router = APIRouter(prefix="/requests", tags=["requests"], dependencies=[Depends(get_current_user)])
 
+# Translator: request_id to RequestResource
 def load_request(request_id: UUID) -> RequestResource:
     return RequestResource(**one("get_request_resource", request_id))
 

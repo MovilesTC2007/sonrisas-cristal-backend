@@ -11,6 +11,7 @@ from security import RequesterDep, UserResource, authorize, get_current_user
 router = APIRouter(prefix="/users", tags=["users"], dependencies=[Depends(get_current_user)])
 
 
+# Translator: user_id to UserResource
 def load_user(user_id: UUID) -> UserResource:
     return UserResource(**one("get_user_resource", user_id))
 
@@ -21,11 +22,7 @@ def get_me(user_id: Annotated[UUID, Depends(get_current_user)]):
     return {**user, "user_id": user_id}
 
 @router.get("/{user_id}/summary")
-def user_summary(
-    user_id: UUID,
-    requester: RequesterDep,
-    month: Annotated[str | None, Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")] = None,
-):
+def user_summary(user_id: UUID, requester: RequesterDep, month: Annotated[str | None, Query(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")] = None):
     authorize(requester, "get_reports", requester)
     first_day = date.fromisoformat(f"{month}-01") if month else None
     return one("report_user_summary", user_id, first_day)["report_user_summary"]
@@ -70,12 +67,7 @@ def user_attendance(user_id: UUID, requester: RequesterDep):
 
 
 @router.get("/{user_id}/attendance/details")
-def user_attendance_details(
-    user_id: UUID,
-    requester: RequesterDep,
-    date_from: Annotated[date, Query(alias="from")],
-    date_to: Annotated[date, Query(alias="to")],
-):
+def user_attendance_details(user_id: UUID, requester: RequesterDep, date_from: Annotated[date, Query(alias="from")], date_to: Annotated[date, Query(alias="to")]):
     authorize(requester, "get_user", load_user(user_id))
     if date_to < date_from or (date_to - date_from).days > 366:
         raise HTTPException(status_code=400, detail="Rango de fechas inválido")

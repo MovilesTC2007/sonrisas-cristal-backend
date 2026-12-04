@@ -11,6 +11,7 @@ from security import DaycareResource, RequesterDep, authorize, get_current_user
 router = APIRouter(prefix="/daycares", tags=["daycares"], dependencies=[Depends(get_current_user)])
 
 
+# Translator: daycare_id to DaycareResource
 def load_daycare(daycare_id: UUID) -> DaycareResource:
     return DaycareResource(**one("get_daycare_resource", daycare_id))
 

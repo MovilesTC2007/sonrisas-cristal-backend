@@ -51,16 +51,14 @@ class InvitationIn(BaseModel):
     is_active: bool = False
 
 
-class UserProfileUpdate(BaseModel):
-    """Self/encargado-editable fields. role_id and daycare_id are deliberately
-    excluded: changing them is privilege-sensitive and goes through
-    `UserRoleUpdate` (director-only) instead."""
-
+class UserProfileUpdate(BaseModel): # excluding role and daycare
     name: str = Field(min_length=1, max_length=100)
     lastname: str = Field(min_length=1, max_length=100)
     email: str = Field(max_length=99)
     position_id: UUID | None = None
     is_active: bool = False
+    # role_id
+    # daycare_id
 
 
 class UserRoleUpdate(BaseModel):
@@ -80,8 +78,7 @@ class DaycareIn(BaseModel):
     low_delay: int = Field(ge=0)
     medium_delay: int = Field(ge=0)
     absence: int = Field(ge=0)
-    # Geolocalizacion opcional de la estancia (issue #30). Si no se envia,
-    # add_daycare/modify_daycare conservan el valor por defecto / actual.
+    # Daycare localization
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
     geofence_radius_meters: int | None = Field(default=None, gt=0)
@@ -99,14 +96,13 @@ class AreaUpdate(BaseModel):
 
 
 class RequestIn(BaseModel):
-    """status/resolved_at/resolved_by are deliberately absent: a request is
-    always created as Pending and resolved only through `RequestResolve`, by
-    someone with authority over it, never by the requester at creation time."""
-
     user_id: UUID
     type: RequestType
     request_date: datetime | None = None
     notes: str | None = Field(default=None, max_length=1000)
+    # status
+    # resolved_at
+    # resolved_by
 
 
 class RequestResolve(BaseModel):
@@ -119,7 +115,7 @@ class ShiftIn(BaseModel):
     area_id: UUID
     entry_hour: time
     exit_hour: time
-    workday: int = Field(ge=0, le=6)  # 0=Dom ... 6=Sab
+    workday: int = Field(ge=0, le=6) # 0=>Dom...
     valid_from: date | None = None
     valid_until: date | None = None
     is_active: bool = False
@@ -127,17 +123,14 @@ class ShiftIn(BaseModel):
 
 
 class AttendanceIn(BaseModel):
-    """registered_by is deliberately absent: it is always the authenticated
-    requester, never a client-supplied id (otherwise anyone could forge
-    another user's name into the audit trail)."""
-
     user_id: UUID
     shift_id: UUID
     attendance_date: date
     check_in: datetime | None = None
     status: AttendanceStatus | None = None
     notes: str | None = Field(default=None, max_length=1000)
-    uuid: str = Field(min_length=1, max_length=64)  # generated on the phone; makes offline sync idempotent
+    uuid: str = Field(min_length=1, max_length=64) # generated on the phone, makes offline sync idempotent
+    # registered_by
 
 
 class AttendanceUpdate(BaseModel):
@@ -148,14 +141,11 @@ class AttendanceUpdate(BaseModel):
 
 
 class HistoryIn(BaseModel):
-    """changed_by is deliberately absent: it is always the authenticated
-    requester, never a client-supplied id (otherwise staff could forge who
-    is credited with an HR record)."""
-
     user_id: UUID
     action: str = Field(min_length=1, max_length=100)
     action_date: date
     notes: str | None = Field(default=None, max_length=1000)
+    # changed_by
 
 
 class HistoryUpdate(BaseModel):

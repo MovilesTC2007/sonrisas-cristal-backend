@@ -1,4 +1,4 @@
--- Read the pepper from its mounted secret instead of a PostgreSQL setting.
+-- Read the pepper from its mounted secret
 CREATE OR REPLACE FUNCTION get_password_pepper()
 RETURNS TEXT
 LANGUAGE sql
@@ -10,7 +10,7 @@ $$;
 
 REVOKE ALL ON FUNCTION get_password_pepper() FROM PUBLIC;
 
--- Redeem an invitation and create its user.
+-- Redeem an invitation and create its user
 CREATE OR REPLACE FUNCTION redeem_invitation_code(p_code TEXT, p_email TEXT, p_password TEXT)
 RETURNS UUID
 LANGUAGE sql
@@ -31,17 +31,13 @@ AS $$
     RETURNING user_id;
 $$;
 
--- Authenticate an active user by email and password.
+-- Authenticate an active user by email and password
 CREATE OR REPLACE FUNCTION authenticate(p_email TEXT, p_password TEXT)
 RETURNS UUID
 LANGUAGE sql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
-    -- LEFT JOIN + COALESCE(..., gen_salt(...)) makes crypt() run the same
-    -- expensive bcrypt computation whether or not the email exists, so a
-    -- non-existent email can't be told apart from a wrong password by timing.
-    -- lower() on both sides matches the case-insensitive unique index on email.
     SELECT u.user_id
     FROM (SELECT 1) AS probe
     LEFT JOIN users u ON lower(u.email) = lower(p_email) AND u.is_active = TRUE
@@ -51,7 +47,7 @@ AS $$
     ) = u.password_hash;
 $$;
 
--- Create a user and hash the password with the mounted pepper.
+-- Create a user
 CREATE OR REPLACE FUNCTION add_user(
     p_daycare_id UUID, p_name TEXT, p_lastname TEXT, p_password TEXT,
     p_email TEXT, p_role_id UUID, p_position_id UUID, p_is_active BOOLEAN

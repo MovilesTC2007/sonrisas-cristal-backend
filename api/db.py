@@ -8,21 +8,16 @@ from psycopg_pool import ConnectionPool, PoolTimeout
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 
-# A pool instead of one new connection per request: a request flood can no
-# longer open unbounded connections against Postgres even if it gets past
-# nginx's rate limiting (defense in depth, see nginx/conf/nginx.conf).
-# min_size=0 means it opens connections lazily -- nothing is attempted until
-# the first real call, which keeps import-time safe wherever DATABASE_URL is
-# a placeholder (tests never call call()/one()/many() at all).
+# Pool instead of one new connection per request. Even if request flood pass nginx's rate limit, can not open unbounded connections against postgres
 pool = ConnectionPool(
     conninfo=DATABASE_URL,
-    min_size=0,
+    min_size=0, # open connection lazily
     max_size=10,
     kwargs={"row_factory": dict_row, "connect_timeout": 5},
     open=False,
 )
 
-# Never send these columns to the client, even if a SQL function returns them, defense in depth
+# Never send these columns to the client, even if a SQL function returns them (defense in depth)
 SECRET_FIELDS = {"password_hash"}
 
 

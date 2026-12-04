@@ -8,6 +8,7 @@ from security import AreaResource, RequesterDep, authorize, get_current_user
 
 router = APIRouter(prefix="/areas", tags=["areas"], dependencies=[Depends(get_current_user)])
 
+# Translator: area_id to AreaResource
 def load_area(area_id: UUID) -> AreaResource:
     return AreaResource(**one("get_area_resource", area_id))
 

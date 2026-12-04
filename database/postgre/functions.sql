@@ -1,5 +1,3 @@
--- POSTGRESQL
--- This are the Functions and Procedures divided by tables
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- AUTHORIZATION RESOURCES (facts the policy needs)
@@ -8,15 +6,13 @@ DROP FUNCTION IF EXISTS get_user_resource(UUID);
 CREATE FUNCTION get_user_resource(p_user_id UUID)
 RETURNS TABLE (user_id UUID, role TEXT, daycare_id UUID)
 LANGUAGE sql AS $$
-    -- is_active = TRUE here means a deactivated user's existing JWT stops
-    -- working on its very next request instead of staying valid until it expires.
     SELECT u.user_id, r.description, u.daycare_id
     FROM users u
     JOIN roles r ON r.role_id = u.role_id
     WHERE u.user_id = p_user_id AND u.is_active = TRUE;
 $$;
 
--- Persistent replacement for the in-memory logout blacklist.
+-- Logout blacklist.
 CREATE OR REPLACE FUNCTION revoke_jwt(p_jti TEXT, p_expires_at TIMESTAMPTZ)
 RETURNS VOID
 LANGUAGE sql AS $$
@@ -122,8 +118,7 @@ $$;
 
 -- DAYCARE
 
--- get daycare data by its ID, including the daycare_id and its geolocation
--- (needed by the app to validate attendance within range -- issue #30)
+-- get daycare data by its ID
 DROP FUNCTION IF EXISTS get_daycare_by_id(UUID);
 CREATE FUNCTION get_daycare_by_id(p_daycare_id UUID)
 RETURNS TABLE (daycare_id UUID, name TEXT, address TEXT, low_delay INT, medium_delay INT, absence INT,
@@ -134,9 +129,7 @@ LANGUAGE sql AS $$
     FROM daycare d WHERE d.daycare_id = p_daycare_id;
 $$;
 
--- list every daycare with its geolocation and a coverage snapshot
--- (required_staff = sum of area minimums, active_personnel = active users).
--- Used by the direccion "Estancias" screen (issue #30).
+-- list every daycare with its geolocation
 CREATE OR REPLACE FUNCTION get_all_daycares()
 RETURNS TABLE (daycare_id UUID, name TEXT, address TEXT, latitude NUMERIC, longitude NUMERIC,
                geofence_radius_meters INT, required_staff INT, active_personnel INT)
@@ -148,7 +141,7 @@ LANGUAGE sql AS $$
     ORDER BY d.name;
 $$;
 
--- Minimal catalog used by encargados to choose a transfer destination.
+-- Minimal catalog used by encargados to choose a transfer destination
 CREATE OR REPLACE FUNCTION get_transfer_daycares()
 RETURNS TABLE (daycare_id UUID, name TEXT)
 LANGUAGE sql AS $$
@@ -157,7 +150,7 @@ LANGUAGE sql AS $$
     ORDER BY d.name;
 $$;
 
--- create a daycare; geolocation is optional (defaults keep old 5-arg callers working)
+-- create a daycare
 DROP FUNCTION IF EXISTS add_daycare(TEXT, TEXT, INT, INT, INT);
 CREATE FUNCTION add_daycare(p_name TEXT, p_address TEXT, p_low_delay INT, p_medium_delay INT, p_absence INT,
                             p_latitude NUMERIC DEFAULT NULL, p_longitude NUMERIC DEFAULT NULL,
@@ -169,7 +162,7 @@ LANGUAGE sql AS $$
     RETURNING daycare_id;
 $$;
 
--- modify a daycare; a NULL geolocation argument keeps the stored value (COALESCE)
+-- modify a daycare
 DROP FUNCTION IF EXISTS modify_daycare(UUID, TEXT, TEXT, INT, INT, INT);
 CREATE FUNCTION modify_daycare(p_daycare_id UUID, p_name TEXT, p_address TEXT, p_low_delay INT, p_medium_delay INT, p_absence INT,
                                p_latitude NUMERIC DEFAULT NULL, p_longitude NUMERIC DEFAULT NULL,
@@ -195,28 +188,28 @@ $$;
 
 -- AREA
 
--- get an area info by its ID, including its 3 attributes (daycare id, name and minimum active staff)
+-- get an area info by its ID (daycare id, name and minimum active staff)
 CREATE OR REPLACE FUNCTION get_area_by_id(p_area_id UUID)
 RETURNS TABLE (daycare_id UUID, name TEXT, minimum_active_staff INT)
 LANGUAGE sql AS $$
     SELECT a.daycare_id, a.name, a.minimum_active_staff FROM area a WHERE a.area_id = p_area_id;
 $$;
 
--- get the areas of a daycare by its ID, inclusing its ID, name and minimum active staff
+-- get the areas of a daycare by its ID
 CREATE OR REPLACE FUNCTION get_daycare_areas(p_daycare_id UUID)
 RETURNS TABLE (area_id UUID, name TEXT, minimum_active_staff INT)
 LANGUAGE sql AS $$
     SELECT a.area_id, a.name, a.minimum_active_staff FROM area a WHERE a.daycare_id = p_daycare_id;
 $$;
 
--- get the IDs of the users in a specific area
+-- get the ID of the users in a specific area
 CREATE OR REPLACE FUNCTION get_area_personnel(p_area_id UUID)
 RETURNS TABLE (user_id UUID)
 LANGUAGE sql AS $$
     SELECT DISTINCT s.user_id FROM shift s WHERE s.area_id = p_area_id;
 $$;
 
--- create an area using the 3 arguments and getting back its new ID
+-- create an area
 CREATE OR REPLACE FUNCTION add_area(p_daycare_id UUID, p_name TEXT, p_minimum_active_staff INT)
 RETURNS UUID
 LANGUAGE sql AS $$
@@ -235,7 +228,7 @@ $$;
 
 -- INVITATION CODE
 
--- create a new invitation code for a predefined name/lastname/role/position/is_active, generates a random 6 length code and returns it
+-- create a new invitation code
 CREATE OR REPLACE FUNCTION generate_invitation_code(
     p_daycare_id UUID, p_role_id UUID, p_position_id UUID,
     p_name TEXT, p_lastname TEXT, p_is_active BOOLEAN, p_expires_at TIMESTAMP
@@ -248,7 +241,6 @@ DECLARE
     v_bytes BYTEA;
 BEGIN
     FOR i IN 1..5 LOOP
-        -- gen_random_bytes() (pgcrypto) generates cryptographically secure, unpredictable random data
         v_bytes := gen_random_bytes(6);
         v_code := '';
         FOR j IN 0..5 LOOP
@@ -270,7 +262,7 @@ $$;
 
 -- USERS
 
--- get an user info by its ID, including daycare ID, name, last name, email, role ID, position ID, if its active and the last update date
+-- get an user info by its ID (daycare, name, lastmame, email, role, position, is_active, last_update_date)
 CREATE OR REPLACE FUNCTION get_user_by_id(p_user_id UUID)
 RETURNS TABLE (daycare_id UUID, name TEXT, lastname TEXT, email TEXT, role_id UUID, position_id UUID, is_active BOOLEAN, updated_at TIMESTAMPTZ)
 LANGUAGE sql AS $$
@@ -285,7 +277,7 @@ LANGUAGE sql AS $$
     RETURNING user_id;
 $$;
 
--- Move active staff, their current/future shifts, and the audit record atomically.
+-- Move active staff, their current/future shifts, and the audit record atomically
 CREATE OR REPLACE FUNCTION transfer_personnel(
     p_user_id UUID,
     p_source_daycare_id UUID,
@@ -316,7 +308,7 @@ BEGIN
         RAISE EXCEPTION 'Solo se puede trasladar personal con rol staff';
     END IF;
     IF v_source_daycare_id <> p_source_daycare_id THEN
-        RAISE EXCEPTION 'La estancia actual del personal cambió; vuelve a intentarlo';
+        RAISE EXCEPTION 'La estancia actual del personal cambió, vuelve a intentarlo';
     END IF;
     IF p_source_daycare_id = p_destination_daycare_id THEN
         RAISE EXCEPTION 'La estancia de destino debe ser diferente';
@@ -392,7 +384,7 @@ $$;
 
 -- REQUESTS
 
--- get the requests attributes by its id, this includes user id, type, status, date of creation, day of resolution, person who resolved it and notes
+-- get the requests by id
 CREATE OR REPLACE FUNCTION get_request_by_id(p_request_id UUID)
 RETURNS TABLE (user_id UUID, type types_of_requests, status status_of_requests, request_date TIMESTAMPTZ, resolved_at TIMESTAMPTZ, resolved_by UUID, notes TEXT)
 LANGUAGE sql AS $$
@@ -540,9 +532,6 @@ LANGUAGE sql AS $$
 $$;
 
 -- register an attendance
--- If no status is sent, it is computed: Late when check_in is after the shift's entry_hour
--- plus the daycare's tolerance_minutes (in local time), Attended otherwise.
--- An explicit status (e.g. a manager's correction) is stored as given.
 CREATE OR REPLACE FUNCTION add_attendance(p_user_id UUID, p_shift_id UUID, p_attendance_date DATE, p_check_in TIMESTAMPTZ, p_status status_of_attendance, p_notes TEXT, p_registered_by UUID, p_uuid TEXT)
 RETURNS UUID
 LANGUAGE sql AS $$
@@ -592,10 +581,8 @@ LANGUAGE sql AS $$
 $$;
 
 
--- ATTENDANCE DETAILS (#33, RF-09)
--- Full attendance rows, including the name of whoever registered each one.
+-- ATTENDANCE
 
--- a user's attendance records in a date range, newest first
 CREATE OR REPLACE FUNCTION get_user_attendance_details(p_user_id UUID, p_from DATE, p_to DATE)
 RETURNS TABLE (attendance_id UUID, attendance_date DATE, check_in TIMESTAMPTZ, check_out TIMESTAMPTZ, status status_of_attendance, notes TEXT, registered_by UUID, registered_by_name TEXT)
 LANGUAGE sql AS $$
@@ -607,7 +594,7 @@ LANGUAGE sql AS $$
     ORDER BY a.attendance_date DESC;
 $$;
 
--- every attendance record of a daycare on a day, with person, area and registrar
+-- every attendance record of daycare
 CREATE OR REPLACE FUNCTION get_daycare_attendance_details(p_daycare_id UUID, p_date DATE)
 RETURNS TABLE (attendance_id UUID, user_id UUID, name TEXT, lastname TEXT, area_name TEXT, check_in TIMESTAMPTZ, check_out TIMESTAMPTZ, status status_of_attendance, registered_by UUID, registered_by_name TEXT)
 LANGUAGE sql AS $$
@@ -641,7 +628,7 @@ LANGUAGE sql AS $$
     RETURNING personnel_history_id;
 $$;
 
--- get personnel history data by its id, returns action, action date, notes and the person id who changed it
+-- get personnel history data by its id (action, date, notes and person who changed)
 CREATE OR REPLACE FUNCTION get_personnel_history_by_id(p_personnel_history_id UUID)
 RETURNS TABLE (action TEXT, action_date DATE, notes TEXT, changed_by UUID)
 LANGUAGE sql AS $$
@@ -669,21 +656,18 @@ LANGUAGE sql AS $$
     SELECT ph.personnel_history_id FROM personnel_history ph JOIN users u ON u.user_id = ph.user_id WHERE u.daycare_id = p_daycare_id ORDER BY ph.action_date DESC, ph.personnel_history_id DESC;
 $$;
 
--- =====================================================================
--- REPORTES DE DIRECCION
--- Todo se calcula aqui; la app solo pinta.
--- Zona horaria de negocio: America/Monterrey.
--- Estados de una persona-dia: on_time | minor_delay | major_delay | absent | pending
--- =====================================================================
 
--- Fecha de "hoy" en la zona del negocio (no la de UTC del servidor).
+-- REPORTES DE DIRECCION
+-- Estados de persona: on_time, minor_delay, major_delay, absent, pending
+
+-- fecha américa/mty
 CREATE OR REPLACE FUNCTION local_today()
 RETURNS DATE
 LANGUAGE sql STABLE AS $$
     SELECT (now() AT TIME ZONE 'America/Monterrey')::date;
 $$;
 
--- Nivel de cobertura: complete si hay todos los requeridos, critical si hay menos del 70 %.
+-- Nivel de cobertura: critical si hay menos del 70%
 CREATE OR REPLACE FUNCTION coverage_level(p_present INT, p_required INT)
 RETURNS TEXT
 LANGUAGE sql IMMUTABLE AS $$
@@ -694,14 +678,7 @@ LANGUAGE sql IMMUTABLE AS $$
     END;
 $$;
 
--- Una fila por persona con turno en cada dia del rango, con su estado ya clasificado.
---   absent       = fila Absent, o dia ya pasado sin ningun registro
---   pending      = hoy (o futuro) y todavia no hay registro
---   minor_delay  = Late con retraso <= medium_delay de la estancia
---   major_delay  = Late con retraso  > medium_delay de la estancia
---   on_time      = Attended / Left Early
--- raw_status, notes, entry_hour y minutes_late se usan en las exportaciones.
--- DROP previo: cambiar las columnas de salida no se puede con CREATE OR REPLACE.
+-- Una fila por persona con turno en cada dia, con su estado (absent, pending, minor_delay, major_delay, on_time)
 DROP FUNCTION IF EXISTS report_person_days(DATE, DATE, UUID, UUID);
 CREATE OR REPLACE FUNCTION report_person_days(
     p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL, p_user_id UUID DEFAULT NULL)
@@ -779,8 +756,6 @@ LANGUAGE sql STABLE AS $$
     JOIN tot t ON t.daycare_id = dc.daycare_id;
 $$;
 
--- % de faltas sobre las personas-dia ya "resueltas" (sin contar las pending).
--- Igual, pero NULL si en el rango no hubo turnos (fin de semana, dias futuros). Lo usan las graficas.
 CREATE OR REPLACE FUNCTION report_absence_percent_or_null(
     p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
 RETURNS NUMERIC
@@ -798,9 +773,7 @@ LANGUAGE sql STABLE AS $$
     SELECT COALESCE(report_absence_percent_or_null(p_from, p_to, p_daycare_id), 0);
 $$;
 
--- Ausentismo de lunes a viernes de la semana que contiene p_ref (NULL = semana en curso).
--- Los dias que no han llegado van en null.
--- DROP previo: la version anterior no tenia parametro y dejaria la llamada ambigua.
+-- Ausentismo de lunes a viernes de la semana
 DROP FUNCTION IF EXISTS report_weekly_absenteeism();
 CREATE OR REPLACE FUNCTION report_weekly_absenteeism(p_ref DATE DEFAULT NULL)
 RETURNS JSONB
@@ -816,7 +789,7 @@ LANGUAGE sql STABLE AS $$
     CROSS JOIN (VALUES (0, 'Lun'), (1, 'Mar'), (2, 'Mié'), (3, 'Jue'), (4, 'Vie')) AS v(n, label);
 $$;
 
--- Ausentismo por semana (Sem 1..5) del mes que empieza en p_first. Semanas que no han llegado = null.
+-- Ausentismo por semana del mes
 CREATE OR REPLACE FUNCTION report_monthly_absenteeism(p_first DATE)
 RETURNS JSONB
 LANGUAGE sql STABLE AS $$
@@ -839,9 +812,7 @@ LANGUAGE sql STABLE AS $$
     FROM weeks w;
 $$;
 
--- ---------------------------------------------------------------------
--- 2) GET /daycares  -> lista de estancias con cobertura de hoy
--- ---------------------------------------------------------------------
+-- lista de estancias con cobertura de hoy
 CREATE OR REPLACE FUNCTION report_daycares()
 RETURNS JSONB
 LANGUAGE sql STABLE AS $$
@@ -854,9 +825,7 @@ LANGUAGE sql STABLE AS $$
     FROM report_daycare_coverage(local_today(), local_today()) c;
 $$;
 
--- ---------------------------------------------------------------------
--- 1) GET /reports/overview  -> pantalla de Inicio
--- ---------------------------------------------------------------------
+-- pantalla de Inicio
 CREATE OR REPLACE FUNCTION report_overview()
 RETURNS JSONB
 LANGUAGE sql STABLE AS $$
@@ -888,12 +857,7 @@ LANGUAGE sql STABLE AS $$
     );
 $$;
 
--- ---------------------------------------------------------------------
--- 5) GET /reports/statistics?period=today|week|month&ref=YYYY-MM-DD
---    today = hoy; week = lunes a domingo de la semana de ref; month = mes de ref.
---    El rango nunca pasa de hoy. Totales en personas-dia + promedio por dia con turnos.
---    chart: Lun-Vie de la semana (today/week) o Sem 1..5 del mes (month).
--- ---------------------------------------------------------------------
+-- estadíticas semanales
 DROP FUNCTION IF EXISTS report_statistics(TEXT);
 CREATE OR REPLACE FUNCTION report_statistics(p_period TEXT, p_ref DATE DEFAULT NULL)
 RETURNS JSONB
@@ -967,9 +931,7 @@ BEGIN
 END;
 $$;
 
--- ---------------------------------------------------------------------
--- 3) GET /daycares/{id}/summary  -> detalle de estancia
--- ---------------------------------------------------------------------
+-- summary/detalle de estancia
 CREATE OR REPLACE FUNCTION report_daycare_summary(p_daycare_id UUID)
 RETURNS JSONB
 LANGUAGE sql STABLE AS $$
@@ -1022,10 +984,7 @@ LANGUAGE sql STABLE AS $$
     WHERE d.daycare_id = p_daycare_id;
 $$;
 
--- ---------------------------------------------------------------------
--- 4) GET /users/{id}/summary?month=YYYY-MM  -> detalle de persona
---    p_month = primer dia del mes (NULL = mes actual)
--- ---------------------------------------------------------------------
+-- summary/detalle de persona
 CREATE OR REPLACE FUNCTION report_user_summary(p_user_id UUID, p_month DATE DEFAULT NULL)
 RETURNS JSONB
 LANGUAGE sql STABLE AS $$
@@ -1071,10 +1030,7 @@ LANGUAGE sql STABLE AS $$
     WHERE u.user_id = p_user_id;
 $$;
 
--- ---------------------------------------------------------------------
--- 6) GET /reports/history?period=today|week|month  -> altas y bajas
---    today = hoy; week = ultimos 7 dias; month = ultimos 31 dias
--- ---------------------------------------------------------------------
+-- altas y bajas de users
 CREATE OR REPLACE FUNCTION report_history(p_period TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql STABLE AS $$
@@ -1112,13 +1068,8 @@ BEGIN
 END;
 $$;
 
--- =====================================================================
 -- EXPORTACIONES (GET /reports/export)
--- Devuelven filas planas ya calculadas; Python solo arma el PDF o el Excel.
--- p_daycare_id NULL = todas las estancias.
--- =====================================================================
 
--- Asistencias: una fila por persona-dia con turno (sin las "pending").
 CREATE OR REPLACE FUNCTION report_export_attendance(p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
 RETURNS TABLE (work_date DATE, daycare TEXT, person TEXT, area TEXT, entry_hour TEXT,
                check_in TEXT, check_out TEXT, status TEXT, raw_status TEXT, minutes_late INT, notes TEXT)
@@ -1136,7 +1087,7 @@ LANGUAGE sql STABLE AS $$
     ORDER BY pd.work_date, dc.name, u.name, u.lastname;
 $$;
 
--- Faltas, retardos y salidas anticipadas (subconjunto de las asistencias).
+-- Faltas, retardos y salidas anticipadas
 CREATE OR REPLACE FUNCTION report_export_incidents(p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
 RETURNS TABLE (work_date DATE, daycare TEXT, person TEXT, area TEXT, entry_hour TEXT,
                check_in TEXT, check_out TEXT, status TEXT, raw_status TEXT, minutes_late INT, notes TEXT)
@@ -1147,7 +1098,7 @@ LANGUAGE sql STABLE AS $$
     ORDER BY x.work_date, x.daycare, x.person;
 $$;
 
--- Rotacion por estancia: personal activo, altas, bajas, % de rotacion y % de ausentismo del periodo.
+-- Rotacion por estancia (users activos, altas, bajas, %rotación y %ausentismo)
 CREATE OR REPLACE FUNCTION report_export_turnover(p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
 RETURNS TABLE (daycare TEXT, active_staff INT, hires INT, departures INT,
                turnover_percent NUMERIC, absence_percent NUMERIC)
@@ -1174,7 +1125,7 @@ LANGUAGE sql STABLE AS $$
     ORDER BY dc.name;
 $$;
 
--- Movimientos de personal: todas las acciones del historial en el periodo.
+-- Movimientos de personal
 CREATE OR REPLACE FUNCTION report_export_movements(p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
 RETURNS TABLE (action_date DATE, kind TEXT, person TEXT, daycare TEXT, actor TEXT, notes TEXT)
 LANGUAGE sql STABLE AS $$
@@ -1193,7 +1144,7 @@ LANGUAGE sql STABLE AS $$
     ORDER BY h.action_date, dc.name, u.name;
 $$;
 
--- Cobertura por estancia y dia (solo dias con turnos programados).
+-- Cobertura por estancia y dia
 CREATE OR REPLACE FUNCTION report_export_coverage(p_from DATE, p_to DATE, p_daycare_id UUID DEFAULT NULL)
 RETURNS TABLE (work_date DATE, daycare TEXT, present INT, required INT, level TEXT)
 LANGUAGE sql STABLE AS $$

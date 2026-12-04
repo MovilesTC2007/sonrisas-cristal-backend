@@ -33,11 +33,7 @@ def login(request: Request, body: LoginIn):
 
 
 @router.post("/logout", status_code=204)
-def logout(
-    token: Annotated[str, Depends(oauth2_scheme)],
-    _user: Annotated[UUID, Depends(get_current_user)],
-) -> None:
-    # get_current_user already rejected invalid, expired or already-logged-out tokens.
+def logout(token: Annotated[str, Depends(oauth2_scheme)], _user: Annotated[UUID, Depends(get_current_user)]) -> None:
     revoke_token(token)
 
 
@@ -49,18 +45,10 @@ def create_invitation(body: InvitationIn, requester: RequesterDep):
     role = one("get_roles_description", body.role_id, status=400, detail="Rol inválido")["get_roles_description"]
     authorize(requester, "create_invitation", InvitationCodeResource(daycare_id=body.daycare_id, role=role))
     expires_at = datetime.now(UTC).replace(tzinfo=None) + INVITATION_VALIDITY
-    return one(
-        "generate_invitation_code",
-        body.daycare_id, body.role_id, body.position_id,
-        body.name, body.lastname, body.is_active, expires_at,
-    )
+    return one("generate_invitation_code", body.daycare_id, body.role_id, body.position_id, body.name, body.lastname, body.is_active, expires_at)
 
 @invitations_router.post("/redeem", status_code=201)
 @limiter.limit("5/minute")
 def redeem_invitation(request: Request, body: RedeemIn):
-    row = one(
-        "redeem_invitation_code",
-        body.code, body.email.lower(), body.password,
-        status=400, detail="Código inválido o ya usado",
-    )
+    row = one("redeem_invitation_code", body.code, body.email.lower(), body.password, status=400, detail="Código inválido o ya usado")
     return {"user_id": row["redeem_invitation_code"]}

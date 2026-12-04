@@ -1,11 +1,5 @@
-"""Reportes de Dirección en PDF y Excel.
-
-Las funciones SQL report_export_* ya devuelven las filas calculadas (estados,
-retrasos, porcentajes). Aquí solo se les da formato en español y se arma el
-archivo: openpyxl para Excel y fpdf (Python puro, sin Pillow) para PDF.
-fpdf se eligió porque en desarrollo el entorno de Python vive en un /tmp de
-256 MB y reportlab + Pillow no caben.
-"""
+# Reportes de dirección en PDF y excel: report_export_* en sql ya tiene los datos.
+# dar formato en español y armar archivos
 
 import io
 from collections import Counter
@@ -16,15 +10,15 @@ from decimal import Decimal
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from fpdf import FPDF
-from openpyxl import Workbook
+from fpdf import FPDF # pdfs
+from openpyxl import Workbook # excel
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 ReportType = Literal["attendance", "incidents", "turnover", "movements", "coverage"]
 FileFormat = Literal["pdf", "xlsx"]
 
-# Arriba de esto el PDF pasa de ~160 páginas; se sugiere Excel (una semana de todas las estancias sí cabe).
+# Arriba de esto el PDF pasa de 160 páginas, entonces se sugiere Excel.
 MAX_PDF_ROWS = 8000
 
 BUSINESS_ZONE = ZoneInfo("America/Monterrey")
@@ -43,30 +37,21 @@ LEVEL_LABELS = {"complete": "Completa", "partial": "Parcial", "critical": "Crít
 SMALL_WORDS = {"de", "del", "la", "las", "el", "los", "y", "e", "en", "a", "al", "para", "por", "con"}
 
 
-# ---------------------------------------------------------------- formato
-
+# Formatos
 
 def display_name(text: str | None) -> str:
-    """'ESTANCIA INFANTIL LA CASA AMARILLA' -> 'Estancia Infantil la Casa Amarilla'.
-
-    Solo toca textos escritos todo en mayúsculas; las siglas cortas (CAI, AC, DIF) se respetan.
-    """
-    if not text or text != text.upper():
-        return text or ""
+    if not text or text != text.upper(): return text or ""
     words = []
     for index, word in enumerate(text.split(" ")):
         lower = word.lower()
-        if index > 0 and lower in SMALL_WORDS:
-            words.append(lower)
-        elif len(word) <= 3 and word.isalpha():
-            words.append(word)
-        else:
-            words.append(lower[:1].upper() + lower[1:])
+        if index > 0 and lower in SMALL_WORDS: words.append(lower)
+        elif len(word) <= 3 and word.isalpha(): words.append(word)
+        else: words.append(lower[:1].upper() + lower[1:])
     return " ".join(words)
 
 
 def range_label(date_from: date, date_to: date) -> str:
-    """'1 al 30 de noviembre de 2026' / '24 de noviembre al 2 de diciembre de 2026'."""
+    # '1 al 30 de noviembre de 2026' / '24 de noviembre al 2 de diciembre de 2026'.
     if date_from == date_to:
         return f"{date_from.day} de {MONTHS[date_from.month - 1]} de {date_from.year}"
     if (date_from.year, date_from.month) == (date_to.year, date_to.month):
@@ -93,13 +78,12 @@ def _delay(row: dict) -> str:
 
 
 def _percent(value: Decimal | float | int | None) -> str:
-    if value is None:
-        return ""
+    if value is None: return ""
     return f"{float(value):.1f}%".replace(".0%", "%")
 
 
 def _text(value: object) -> str:
-    """Texto de una celda para el PDF (en Excel se guardan los valores tal cual)."""
+    #Texto de una celda para el PDF (en Excel se guardan como vienen).
     if value is None:
         return ""
     if isinstance(value, date):
@@ -109,8 +93,7 @@ def _text(value: object) -> str:
     return str(value)
 
 
-# ---------------------------------------------------------------- definiciones
-
+# Definiciones
 
 @dataclass(frozen=True)
 class ReportSpec:
@@ -196,8 +179,7 @@ REPORTS: dict[str, ReportSpec] = {
 }
 
 
-# ---------------------------------------------------------------- armado
-
+# Armar reportes
 
 @dataclass(frozen=True)
 class ReportFile:
@@ -295,12 +277,11 @@ HEADER_HEIGHT = 7
 
 
 def _latin(text: str) -> str:
-    # Las fuentes base del PDF solo cubren latin-1 (sí incluye acentos, ñ y "·").
     return text.replace("—", "-").replace("–", "-").encode("latin-1", "replace").decode("latin-1")
 
 
 def _fit(pdf: FPDF, text: str, width: float) -> str:
-    """Recorta el texto con '...' para que quepa en la celda (con la fuente actual)."""
+    # recortar texto con "..." si se pasa
     limit = width - 2
     if pdf.get_string_width(text) <= limit:
         return text
@@ -332,7 +313,6 @@ def _build_pdf(spec: ReportSpec, data: list[list], meta: list[tuple[str, str]], 
     pdf = _ReportPdf(orientation="L", unit="mm", format="Letter")
     pdf.set_title(_latin(f"Sonrisas de Cristal - {spec.title}"))
     pdf.set_margins(12, 12, 12)
-    # Los saltos de página los maneja la tabla para repetir el encabezado en cada hoja.
     pdf.set_auto_page_break(False)
     pdf.alias_nb_pages()
     pdf.add_page()
