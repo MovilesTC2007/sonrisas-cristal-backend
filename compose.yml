@@ -99,8 +99,7 @@ services:
       - /var/cache/nginx:rw,noexec,nosuid,size=64m,mode=1777
       - /run:rw,noexec,nosuid,size=1m,mode=1777
     ports:
-      - "80:80"
-      - "443:443"
+      - "127.0.0.1:8443:443" # loopback only; tailscale funnel publishes this to the internet
     volumes:
       - ./nginx/certs:/etc/nginx/certs:ro
       - ./nginx/conf:/etc/nginx/conf.d:ro
