@@ -26,6 +26,7 @@ def requester(role: str, daycare_id: uuid.UUID = DAYCARE_A) -> Requester:
 def allowed(req: Requester, action: str, resource: object) -> bool:
     return oso.is_allowed(req, action, resource)
 
+
 def test_staff_cannot_update_own_role():
     staff = requester("staff")
     own_record = UserResource(user_id=staff.id, daycare_id=DAYCARE_A, role="staff")
@@ -189,6 +190,7 @@ def test_director_can_transfer_staff_but_not_management_roles():
 def test_staff_cannot_read_daycare_information():
     staff = requester("staff")
     assert not allowed(staff, "get_daycare_information", DaycareResource(daycare_id=DAYCARE_A))
+
 
 # --- users: get_user / update_user cross-daycare and cross-person BOLA ---
 
@@ -360,9 +362,7 @@ def test_staff_cannot_create_request_for_another_user():
 
 def test_encargado_cannot_create_request_for_staff():
     encargado = requester("encargado", daycare_id=DAYCARE_A)
-    assert not allowed(
-        encargado, "create_request", RequestResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A)
-    )
+    assert not allowed(encargado, "create_request", RequestResource(user_id=uuid.uuid4(), daycare_id=DAYCARE_A))
 
 
 # --- shifts: get_shift / alter_shifts ---
@@ -543,6 +543,7 @@ def test_attendance_details_daycare_list_allowed_to_own_encargado():
 
 
 # direction
+
 
 def test_director_can_get_reports():
     director = requester("director")

@@ -8,6 +8,7 @@ from security import AttendanceResource, RequesterDep, UserResource, authorize, 
 
 router = APIRouter(prefix="/attendance", tags=["attendance"], dependencies=[Depends(get_current_user)])
 
+
 # Translator: attendance_id to AttendanceResource
 def load_attendance(attendance_id: UUID) -> AttendanceResource:
     return AttendanceResource(**one("get_attendance_resource", attendance_id))

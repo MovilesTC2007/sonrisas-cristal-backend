@@ -8,6 +8,7 @@ from security import AreaResource, RequesterDep, authorize, get_current_user
 
 router = APIRouter(prefix="/areas", tags=["areas"], dependencies=[Depends(get_current_user)])
 
+
 # Translator: area_id to AreaResource
 def load_area(area_id: UUID) -> AreaResource:
     return AreaResource(**one("get_area_resource", area_id))
@@ -21,7 +22,7 @@ def get_area(area_id: UUID, requester: RequesterDep):
 
 @router.post("", status_code=201)
 def create_area(b: AreaCreate, requester: RequesterDep):
-    authorize(requester, "alter_areas", AreaResource(daycare_id = b.daycare_id))
+    authorize(requester, "alter_areas", AreaResource(daycare_id=b.daycare_id))
     return one("add_area", b.daycare_id, b.name, b.minimum_active_staff)
 
 

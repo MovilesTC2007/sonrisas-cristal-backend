@@ -10,8 +10,8 @@ from decimal import Decimal
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from fpdf import FPDF # pdfs
-from openpyxl import Workbook # excel
+from fpdf import FPDF  # pdfs
+from openpyxl import Workbook  # excel
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -25,8 +25,7 @@ BUSINESS_ZONE = ZoneInfo("America/Monterrey")
 BRAND = "6C4FD1"
 ZEBRA = "F4F1FB"
 
-MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio",
-          "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
 STATUS_LABELS = {
     "on_time": "A tiempo",
     "minor_delay": "Retardo menor",
@@ -39,14 +38,19 @@ SMALL_WORDS = {"de", "del", "la", "las", "el", "los", "y", "e", "en", "a", "al",
 
 # Formatos
 
+
 def display_name(text: str | None) -> str:
-    if not text or text != text.upper(): return text or ""
+    if not text or text != text.upper():
+        return text or ""
     words = []
     for index, word in enumerate(text.split(" ")):
         lower = word.lower()
-        if index > 0 and lower in SMALL_WORDS: words.append(lower)
-        elif len(word) <= 3 and word.isalpha(): words.append(word)
-        else: words.append(lower[:1].upper() + lower[1:])
+        if index > 0 and lower in SMALL_WORDS:
+            words.append(lower)
+        elif len(word) <= 3 and word.isalpha():
+            words.append(word)
+        else:
+            words.append(lower[:1].upper() + lower[1:])
     return " ".join(words)
 
 
@@ -78,12 +82,13 @@ def _delay(row: dict) -> str:
 
 
 def _percent(value: Decimal | float | int | None) -> str:
-    if value is None: return ""
+    if value is None:
+        return ""
     return f"{float(value):.1f}%".replace(".0%", "%")
 
 
 def _text(value: object) -> str:
-    #Texto de una celda para el PDF (en Excel se guardan como vienen).
+    # Texto de una celda para el PDF (en Excel se guardan como vienen).
     if value is None:
         return ""
     if isinstance(value, date):
@@ -94,6 +99,7 @@ def _text(value: object) -> str:
 
 
 # Definiciones
+
 
 @dataclass(frozen=True)
 class ReportSpec:
@@ -108,8 +114,16 @@ class ReportSpec:
 
 def _attendance_row(r: dict) -> list:
     return [
-        r["work_date"], display_name(r["daycare"]), r["person"], r["area"], r["entry_hour"] or "",
-        r["check_in"] or "—", r["check_out"] or "—", _status_label(r), _delay(r), r["notes"] or "",
+        r["work_date"],
+        display_name(r["daycare"]),
+        r["person"],
+        r["area"],
+        r["entry_hour"] or "",
+        r["check_in"] or "—",
+        r["check_out"] or "—",
+        _status_label(r),
+        _delay(r),
+        r["notes"] or "",
     ]
 
 
@@ -147,8 +161,12 @@ REPORTS: dict[str, ReportSpec] = {
         headers=["Estancia", "Personal activo", "Altas", "Bajas", "Rotación", "Ausentismo"],
         widths=[5, 1.4, 1, 1, 1.2, 1.2],
         row=lambda r: [
-            display_name(r["daycare"]), r["active_staff"], r["hires"], r["departures"],
-            _percent(r["turnover_percent"]), _percent(r["absence_percent"]),
+            display_name(r["daycare"]),
+            r["active_staff"],
+            r["hires"],
+            r["departures"],
+            _percent(r["turnover_percent"]),
+            _percent(r["absence_percent"]),
         ],
     ),
     "movements": ReportSpec(
@@ -158,7 +176,12 @@ REPORTS: dict[str, ReportSpec] = {
         headers=["Fecha", "Movimiento", "Persona", "Estancia", "Registró", "Notas"],
         widths=[1.1, 1.2, 2.6, 3.4, 2.4, 3.3],
         row=lambda r: [
-            r["action_date"], r["kind"], r["person"], display_name(r["daycare"]), r["actor"], r["notes"] or "",
+            r["action_date"],
+            r["kind"],
+            r["person"],
+            display_name(r["daycare"]),
+            r["actor"],
+            r["notes"] or "",
         ],
         summary=lambda rows: [f"{kind}: {count:,}" for kind, count in Counter(r["kind"] for r in rows).most_common()],
     ),
@@ -169,17 +192,21 @@ REPORTS: dict[str, ReportSpec] = {
         headers=["Fecha", "Estancia", "Presentes", "Requeridos", "Cobertura"],
         widths=[1.2, 6, 1.2, 1.2, 1.3],
         row=lambda r: [
-            r["work_date"], display_name(r["daycare"]), r["present"], r["required"], LEVEL_LABELS.get(r["level"], r["level"]),
+            r["work_date"],
+            display_name(r["daycare"]),
+            r["present"],
+            r["required"],
+            LEVEL_LABELS.get(r["level"], r["level"]),
         ],
         summary=lambda rows: [
-            f"{LEVEL_LABELS.get(level, level)}: {count:,} estancia-días"
-            for level, count in Counter(r["level"] for r in rows).most_common()
+            f"{LEVEL_LABELS.get(level, level)}: {count:,} estancia-días" for level, count in Counter(r["level"] for r in rows).most_common()
         ],
     ),
 }
 
 
 # Armar reportes
+
 
 @dataclass(frozen=True)
 class ReportFile:

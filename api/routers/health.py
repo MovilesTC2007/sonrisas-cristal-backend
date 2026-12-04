@@ -8,6 +8,7 @@ from db import DATABASE_URL
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["health"])
 
+
 @router.get("/")
 def read_root():
     return {"Hello": "World"}
@@ -79,10 +80,7 @@ def health_endpoints():
     try:
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT proname "
-                "FROM pg_proc p "
-                "JOIN pg_namespace n ON n.oid = p.pronamespace "
-                "WHERE n.nspname = 'public' AND proname = ANY(%s)",
+                "SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND proname = ANY(%s)",
                 (REQUIRED_FUNCTIONS,),
             )
             found = {r[0] for r in cur.fetchall()}

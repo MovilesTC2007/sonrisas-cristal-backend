@@ -8,6 +8,7 @@ from security import AreaResource, RequesterDep, ShiftResource, UserResource, au
 
 router = APIRouter(prefix="/shifts", tags=["shifts"], dependencies=[Depends(get_current_user)])
 
+
 # Translator: shift_id to ShiftResource
 def load_shift(shift_id: UUID) -> ShiftResource:
     return ShiftResource(**one("get_shift_resource", shift_id))
@@ -31,8 +32,16 @@ def get_shift(shift_id: UUID, requester: RequesterDep):
 def create_shift(b: ShiftIn, requester: RequesterDep):
     _authorize_target(requester, b)
     return one(
-        "add_shift", b.user_id, b.area_id, b.entry_hour, b.exit_hour, b.workday,
-        b.valid_from, b.valid_until, b.is_active, b.request_id,
+        "add_shift",
+        b.user_id,
+        b.area_id,
+        b.entry_hour,
+        b.exit_hour,
+        b.workday,
+        b.valid_from,
+        b.valid_until,
+        b.is_active,
+        b.request_id,
     )
 
 
@@ -41,6 +50,15 @@ def update_shift(shift_id: UUID, b: ShiftIn, requester: RequesterDep):
     authorize(requester, "alter_shifts", load_shift(shift_id))
     _authorize_target(requester, b)
     return one(
-        "modify_shift", shift_id, b.user_id, b.area_id, b.entry_hour, b.exit_hour, b.workday,
-        b.valid_from, b.valid_until, b.is_active, b.request_id,
+        "modify_shift",
+        shift_id,
+        b.user_id,
+        b.area_id,
+        b.entry_hour,
+        b.exit_hour,
+        b.workday,
+        b.valid_from,
+        b.valid_until,
+        b.is_active,
+        b.request_id,
     )

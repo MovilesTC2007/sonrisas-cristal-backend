@@ -6,9 +6,8 @@ from db import one
 from schemas import HistoryIn, HistoryUpdate
 from security import HistoryResource, RequesterDep, UserResource, authorize, get_current_user
 
-router = APIRouter(
-    prefix="/personnel-history", tags=["history"], dependencies=[Depends(get_current_user)]
-)
+router = APIRouter(prefix="/personnel-history", tags=["history"], dependencies=[Depends(get_current_user)])
+
 
 # Translator: history_id to HistoryResource
 def load_history(history_id: UUID) -> HistoryResource:

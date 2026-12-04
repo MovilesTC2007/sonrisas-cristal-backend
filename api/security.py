@@ -22,38 +22,47 @@ ACCESS_TOKEN_EXPIRE_MINUTES = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES"))
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 
+
 # oso initialization
 class Requester(BaseModel):
     id: UUID
     daycare_id: UUID
     role: str
 
+
 class UserResource(BaseModel):
     user_id: UUID
     daycare_id: UUID
     role: str
 
+
 class DaycareResource(BaseModel):
     daycare_id: UUID
+
 
 class AreaResource(BaseModel):
     daycare_id: UUID
 
+
 class InvitationCodeResource(BaseModel):
     daycare_id: UUID
-    role: str # description
+    role: str  # description
+
 
 class RequestResource(BaseModel):
     user_id: UUID
     daycare_id: UUID
 
+
 class ShiftResource(BaseModel):
     user_id: UUID
     daycare_id: UUID
 
+
 class AttendanceResource(BaseModel):
     user_id: UUID
     daycare_id: UUID
+
 
 class HistoryResource(BaseModel):
     user_id: UUID
@@ -77,6 +86,7 @@ oso.load_files(["policy.polar"])
 def authorize(requester: Requester, action: str, resource: object) -> None:
     if not oso.is_allowed(requester, action, resource):
         raise HTTPException(status_code=403, detail="No autorizado")
+
 
 def create_access_token(data: dict, expires_minutes: int = ACCESS_TOKEN_EXPIRE_MINUTES) -> str:
     to_encode = data.copy()
@@ -124,5 +134,6 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> UUID:
 def get_current_requester(user_id: Annotated[UUID, Depends(get_current_user)]) -> Requester:
     row = one("get_user_resource", user_id, status=401, detail="No autorizado")
     return Requester(id=row["user_id"], role=row["role"], daycare_id=row["daycare_id"])
+
 
 RequesterDep = Annotated[Requester, Depends(get_current_requester)]

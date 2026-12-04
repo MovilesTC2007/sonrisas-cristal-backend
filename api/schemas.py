@@ -51,7 +51,7 @@ class InvitationIn(BaseModel):
     is_active: bool = False
 
 
-class UserProfileUpdate(BaseModel): # excluding role and daycare
+class UserProfileUpdate(BaseModel):  # excluding role and daycare
     name: str = Field(min_length=1, max_length=100)
     lastname: str = Field(min_length=1, max_length=100)
     email: str = Field(max_length=99)
@@ -115,7 +115,7 @@ class ShiftIn(BaseModel):
     area_id: UUID
     entry_hour: time
     exit_hour: time
-    workday: int = Field(ge=0, le=6) # 0=>Dom...
+    workday: int = Field(ge=0, le=6)  # 0=>Dom...
     valid_from: date | None = None
     valid_until: date | None = None
     is_active: bool = False
@@ -129,7 +129,7 @@ class AttendanceIn(BaseModel):
     check_in: datetime | None = None
     status: AttendanceStatus | None = None
     notes: str | None = Field(default=None, max_length=1000)
-    uuid: str = Field(min_length=1, max_length=64) # generated on the phone, makes offline sync idempotent
+    uuid: str = Field(min_length=1, max_length=64)  # generated on the phone, makes offline sync idempotent
     # registered_by
 
 

@@ -47,6 +47,7 @@ def create_invitation(body: InvitationIn, requester: RequesterDep):
     expires_at = datetime.now(UTC).replace(tzinfo=None) + INVITATION_VALIDITY
     return one("generate_invitation_code", body.daycare_id, body.role_id, body.position_id, body.name, body.lastname, body.is_active, expires_at)
 
+
 @invitations_router.post("/redeem", status_code=201)
 @limiter.limit("5/minute")
 def redeem_invitation(request: Request, body: RedeemIn):

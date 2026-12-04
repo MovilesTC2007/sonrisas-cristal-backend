@@ -8,10 +8,11 @@ from psycopg_pool import ConnectionPool, PoolTimeout
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 
-# Pool instead of one new connection per request. Even if request flood pass nginx's rate limit, can not open unbounded connections against postgres
+# Pool instead of one new connection per request. Even if a request flood gets
+# past nginx's rate limit, it can't open unbounded connections against Postgres.
 pool = ConnectionPool(
     conninfo=DATABASE_URL,
-    min_size=0, # open connection lazily
+    min_size=0,  # open connections lazily
     max_size=10,
     kwargs={"row_factory": dict_row, "connect_timeout": 5},
     open=False,
