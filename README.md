@@ -105,6 +105,12 @@ same limits independently on those routes. The redundancy is intentional:
 if Nginx is ever misconfigured, bypassed, or the API is reached directly
 on a development port, a second layer still protects login.
 
+Both layers count per client address. Requests arrive through a tunnel, so
+Nginx reads the address from `X-Forwarded-For`, but only when the request
+comes from `cloudflared` or the Docker gateway (Tailscale Funnel), and the
+API only accepts it from Nginx. This is why `compose.yml` pins a subnet and
+those containers' addresses.
+
 **Containers run as non-root, read-only, with capabilities dropped.**
 Every service in `compose.yml` sets `cap_drop: ALL` and re-adds only the
 specific capability it needs (e.g. Nginx needs `NET_BIND_SERVICE` to bind
