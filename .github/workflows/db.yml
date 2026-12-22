@@ -40,4 +40,36 @@ jobs:
       - name: Cleanup
         if: always()
         run: docker compose down -v
-        
+
+  login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The test creates its own rows, and hashing every seed password takes minutes
+      - name: Create .env, pepper secret and an empty seed
+        run: |
+          cp .env.example .env
+          mkdir -p secrets
+          openssl rand -base64 32 > secrets/password_pepper
+          : > database/postgre/seed.sql
+
+      # TCP only opens once the init scripts finish; the healthcheck passes earlier
+      - name: Start the database
+        run: |
+          docker compose up -d --build db
+          timeout 120 sh -c 'until docker compose exec -T db pg_isready -q -h 127.0.0.1; do sleep 1; done'
+
+      - name: Test that login does not reveal which accounts exist
+        run: docker compose exec -T db sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < database/postgre/tests/authenticate.sql
+
+      - name: Show database logs on failure
+        if: failure()
+        run: docker compose logs db
+
+      - name: Cleanup
+        if: always()
+        run: docker compose down -v
