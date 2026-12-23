@@ -2,7 +2,7 @@
 services:
   db:
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
   api:
     environment:
       UV_PROJECT_ENVIRONMENT: /tmp/.venv
@@ -11,9 +11,9 @@ services:
       UV_NO_CACHE: "1"
     volumes:
       - ./api:/app:ro
-    # Direct API access is for local tools and the Android emulator
+    # Direct API access skips nginx, so only this machine (and its Android emulator) gets it
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     command: ["sh", "-c", "uv sync --locked && uv run fastapi dev main.py --host 0.0.0.0 --port 8000"]
   cloudflared:
     command: >
