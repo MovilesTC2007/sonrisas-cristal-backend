@@ -15,7 +15,9 @@ services:
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     command: ["sh", "-c", "uv sync --locked && uv run fastapi dev main.py --host 0.0.0.0 --port 8000"]
+  # Temporary public URL for testing; the deployed service uses Tailscale Funnel
   cloudflared:
+    image: cloudflare/cloudflared:2026.11.2
     command: >
       tunnel --no-autoupdate --protocol http2 --url https://nginx-tls:443
       --origin-server-name localhost
@@ -23,3 +25,5 @@ services:
     volumes:
       # Trusts the same locally-generated cert nginx-tls serves scripts/generate-dev-cert.sh
       - ./nginx/certs/local_cert.pem:/etc/cloudflared/ca/local_cert.pem:ro
+    networks:
+      - sonrisas-network
