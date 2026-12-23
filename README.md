@@ -107,9 +107,9 @@ on a development port, a second layer still protects login.
 
 Both layers count per client address. Requests arrive through a tunnel, so
 Nginx reads the address from `X-Forwarded-For`, but only when the request
-comes from `cloudflared` or the Docker gateway (Tailscale Funnel), and the
-API only accepts it from Nginx. This is why `compose.yml` pins a subnet and
-those containers' addresses.
+comes from `cloudflared` or the host (Tailscale Funnel). The API only accepts
+it from Nginx. Both look the other service up by name, so no address is
+configured anywhere, and they can start or be recreated in any order.
 
 **Containers run as non-root, read-only, with capabilities dropped.**
 Every service in `compose.yml` sets `cap_drop: ALL` and re-adds only the

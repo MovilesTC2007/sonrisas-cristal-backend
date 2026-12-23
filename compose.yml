@@ -35,8 +35,6 @@ services:
       DATABASE_URL: postgresql://${API_DB_USER}:${API_DB_PASSWORD}@db:5432/${POSTGRES_DB}
       SECRET_KEY: ${SECRET_KEY}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES}
-      # Uvicorn takes the client address from X-Forwarded-For only if nginx-tls sent it
-      FORWARDED_ALLOW_IPS: 172.30.57.11
     read_only: true
     cap_drop:
       - ALL
@@ -107,8 +105,7 @@ services:
       - api
       - grafana
     networks:
-      sonrisas-network:
-        ipv4_address: 172.30.57.11
+      - sonrisas-network
 
   cloudflared:
     image: cloudflare/cloudflared:2026.11.2
@@ -127,8 +124,7 @@ services:
     depends_on:
       - nginx-tls
     networks:
-      sonrisas-network:
-        ipv4_address: 172.30.57.10
+      - sonrisas-network
 
   prometheus:
     image: prom/prometheus:latest
@@ -184,13 +180,6 @@ volumes:
 networks:
   sonrisas-network:
     driver: bridge
-    # Fixed addresses so nginx and the API can trust exactly one proxy each.
-    # Dynamic addresses come from the upper half and can't take a reserved one.
-    ipam:
-      config:
-        - subnet: 172.30.57.0/24
-          gateway: 172.30.57.1
-          ip_range: 172.30.57.128/25
 
 secrets:
   password_pepper:
