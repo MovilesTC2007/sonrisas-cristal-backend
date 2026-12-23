@@ -39,7 +39,7 @@ flowchart TD
         browser
     end
 
-    cf[Cloudflare Tunnel]
+    funnel[Tailscale Funnel]
     nginx[Nginx<br/>TLS termination, security headers, rate limiting]
     api[FastAPI<br/>ABAC via Oso/Polar]
     db[(PostgreSQL)]
@@ -48,9 +48,9 @@ flowchart TD
     graf[Grafana]
     zap[OWASP ZAP<br/>opt-in, --profile security]
 
-    android -->|HTTPS| cf
+    android -->|HTTPS| funnel
     browser -->|HTTPS, dev only| nginx
-    cf --> nginx
+    funnel --> nginx
     nginx -->|proxy_pass, two rate-limit zones| api
     api -->|connection pool| db
     pgexp --> db
@@ -116,10 +116,10 @@ if `read_only` were ever disabled by mistake.
 exposes `/metrics`, Postgres is scraped through `postgres-exporter`, and
 Grafana sits on top of Prometheus. See the screenshot below.
 
-**Public access goes through a Cloudflare Tunnel**, not an open port on
-whatever host this runs on. `cloudflared` opens an outbound connection to
-Cloudflare and receives a URL in return — no inbound firewall rule is
-required.
+**Public access goes through Tailscale Funnel**, not an open port on
+whatever host this runs on. Nginx listens only on the host's
+`127.0.0.1:8443`, and Funnel forwards the public HTTPS address to it — no
+inbound firewall rule is required.
 
 ## Screenshots
 
@@ -162,7 +162,7 @@ Known gaps, documented rather than hidden:
 ## Tech stack
 
 Docker Compose · FastAPI · PostgreSQL · [Oso/Polar](https://www.osohq.com/)
-for authorization · Nginx · Cloudflare Tunnel · Prometheus + Grafana ·
+for authorization · Nginx · Tailscale Funnel · Prometheus + Grafana ·
 OWASP ZAP for scanning · [`uv`](https://docs.astral.sh/uv/) for Python
 dependency management.
 

@@ -36,10 +36,7 @@ cp .env.example .env
 ```
 
 Open `.env` and fill in real values. The defaults in `.env.example` work
-for local dev as-is, with one exception to double check:
-`CLOUDFLARED_ORIGIN_SERVER_NAME` must match a hostname on nginx-tls's TLS
-cert - leave it as `localhost` for local dev (step 4 generates a cert for
-exactly that hostname).
+for local dev as-is.
 
 ### 3. Password pepper secret
 
@@ -73,10 +70,7 @@ One-time step; it skips regenerating if the files already exist (pass
 `--force` to make a new one). It writes a self-signed cert for
 `localhost`/`127.0.0.1` into `nginx/certs/` (already `.gitignore`d), world
 readable so the containers' unprivileged users can read it - fine for a
-throwaway local-only cert. `cloudflared` is configured to trust this exact
-file via `--origin-ca-pool`, but only when run with the dev override (next
-section) - without it, cloudflared assumes a real CA-signed cert, which is
-what production actually has.
+throwaway local-only cert. The dev `cloudflared` trusts this exact file.
 
 ### 5. Run it
 
@@ -88,17 +82,21 @@ docker compose -f compose.yml -f compose.dev.yml up --build -d
 ```
 
 Always pass **both** `-f` flags together. `compose.dev.yml` is an override
-file, not a standalone one - Compose will error on `cloudflared` or
-mis-mount the certs if you pass only one or the other.
-The dev override forces HTTP/2 for Cloudflare Tunnel, so it works on
+file, not a standalone one.
+It also starts a temporary Cloudflare Tunnel, forced to HTTP/2 so it works on
 networks that block outbound QUIC/UDP.
 
-**Full stack, production-shaped** - no bind mounts, no published DB/API
-ports, cloudflared expects a real CA-signed cert (so the tunnel won't
-trust your self-signed dev cert here - see the table below):
+**Deployed service** - never uses `compose.dev.yml`. No bind-mounted code, no
+published DB/API ports, and Nginx only on `127.0.0.1:8443`:
 
 ```bash
-docker compose up --build -d
+docker compose up --build -d --remove-orphans
+```
+
+Publish it with Tailscale Funnel (once; it keeps the setting):
+
+```bash
+sudo tailscale funnel --bg --https=443 https+insecure://127.0.0.1:8443
 ```
 
 **Security scan** (OWASP ZAP against the running API, takes a few
@@ -119,10 +117,9 @@ docker compose down -v # also wipe the db/prometheus/grafana volumes
 
 | Service | URL | Notes |
 |---|---|---|
-| API docs (Swagger) | `https://localhost/docs` | Self-signed cert - your browser will warn "not private"; click through (Advanced → Proceed). `curl` needs `-k`. |
+| API docs (Swagger) | `https://localhost:8443/docs` | Self-signed cert - your browser will warn "not private"; click through (Advanced → Proceed). `curl` needs `-k`. |
 | API docs, dev only | `http://localhost:${API_PORT}/docs` (default `8000`) | Only published with `compose.dev.yml`; talks straight to FastAPI, bypasses Nginx. |
-| Plain HTTP | `http://localhost/` | Always 308-redirects to `https://localhost/` - that's Nginx forcing TLS, not a bug. |
-| Cloudflare Tunnel | printed in `docker compose logs cloudflared` as `https://<random-words>.trycloudflare.com` | Only trusts your self-signed cert when run with `-f compose.yml -f compose.dev.yml`. The URL is new every time the container restarts (it's a free "quick tunnel", not a named one) - always re-check the logs, don't bookmark it. |
+| Cloudflare Tunnel | printed in its logs (command below) as `https://<random-words>.trycloudflare.com` | Only runs with `compose.dev.yml`. The URL is new every time the container restarts (it's a free "quick tunnel", not a named one) - always re-check the logs, don't bookmark it. |
 | Grafana | `http://localhost:${GRAFANA_PORT}` (default `3000`) | Login is whatever you set `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD` to in `.env`. |
 | Prometheus | `http://localhost:${PROMETHEUS_PORT}` (default `9090`) | Raw metrics/targets UI. |
 | Postgres | `localhost:${POSTGRES_PORT}` (default `5432`) | Only published with `compose.dev.yml`. |
@@ -130,7 +127,7 @@ docker compose down -v # also wipe the db/prometheus/grafana volumes
 To get the current tunnel URL:
 
 ```bash
-docker compose logs cloudflared | grep trycloudflare.com
+docker compose -f compose.yml -f compose.dev.yml logs cloudflared | grep trycloudflare.com
 ```
 
 ### 7. Running tests and lint
@@ -161,10 +158,9 @@ the README's CI/CD section for the full list of known gaps.
 **`open .../docker-compose.dev.yml: no such file or directory`**
 The file is `compose.dev.yml`, not `docker-compose.dev.yml`.
 
-**`service "cloudflared" has neither an image nor a build context specified`**
-You ran `compose.dev.yml` by itself. It's an override file - it only
-patches services defined in `compose.yml`, it doesn't define `cloudflared`
-on its own. Always pass both: `-f compose.yml -f compose.dev.yml`.
+**`service "api" has neither an image nor a build context specified`**
+You ran `compose.dev.yml` by itself. It's an override file. Always pass both:
+`-f compose.yml -f compose.dev.yml`.
 
 **`services.nginx-tls.volumes[0]: target /etc/nginx/certs already mounted as tmpfs`**
 Something is declaring both a `tmpfs` mount and a bind-mounted `volumes`
@@ -183,18 +179,6 @@ latest.
 Same root cause as above, from the older in-container cert generation
 flow. Regenerate the cert with `scripts/generate-dev-cert.sh` on the host
 instead.
-
-**cloudflared: `tls: failed to verify certificate: x509: certificate is valid for localhost, not api.example.com`**
-`CLOUDFLARED_ORIGIN_SERVER_NAME` in `.env` doesn't match the cert's
-hostname. For local dev it must be `localhost` (what
-`scripts/generate-dev-cert.sh` generates the cert for).
-
-**cloudflared: `tls: failed to verify certificate: x509: certificate signed by unknown authority`**
-You're running the production-shaped `docker compose up` (base
-`compose.yml` only) with a self-signed dev cert. That mode intentionally
-has no `--origin-ca-pool` - it assumes nginx holds a real CA-signed cert,
-like it would in production. Use `-f compose.yml -f compose.dev.yml` for
-local testing through the tunnel.
 
 **cloudflared: `quick tunnel provisioning failed with status 429`**
 Rate-limited by `trycloudflare.com` from creating too many quick tunnels in
