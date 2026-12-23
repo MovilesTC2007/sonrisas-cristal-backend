@@ -1,23 +1,45 @@
-import os
+from contextlib import asynccontextmanager
 
-import psycopg
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Request
+from prometheus_fastapi_instrumentator import Instrumentator
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 
-app = FastAPI()
+from db import pool
+from rate_limit import limiter
+from routers import ALL_ROUTERS
 
-DATABASE_URL = os.environ.get("DATABASE_URL")
 
-@app.get("/")
-def read_root():
-    return {"Hello": "World"}
-
-@app.get("/health/db")
-def health_db():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    pool.open()
     try:
-        with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-                cur.fetchone()
-        return {"status": "ok"}
-    except psycopg.Error as e:
-        raise HTTPException(status_code=503, detail=f"database unreachable: {e}")
+        yield
+    finally:
+        pool.close()
+
+
+app = FastAPI(title="Sonrisas de Cristal API", lifespan=lifespan)
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    return response
+
+
+for router in ALL_ROUTERS:
+    app.include_router(router)
+
+Instrumentator(
+    should_group_status_codes=False,
+    should_ignore_untemplated=False,
+    excluded_handlers=["/metrics"],
+).instrument(app).expose(app, include_in_schema=False)
