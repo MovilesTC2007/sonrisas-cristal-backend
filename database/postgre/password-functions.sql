@@ -46,19 +46,23 @@ END;
 $$;
 
 -- Authenticate an active user by email and password
+-- The comparison stays in the select list on purpose: in a WHERE it rejects NULL rows,
+-- so the planner turns the LEFT JOIN into an inner join and unknown emails skip bcrypt.
+-- That made them answer much faster and revealed which accounts exist.
 CREATE OR REPLACE FUNCTION authenticate(p_email TEXT, p_password TEXT)
 RETURNS UUID
 LANGUAGE sql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
-    SELECT u.user_id
+    SELECT CASE
+        WHEN crypt(
+            encode(hmac(p_password, get_password_pepper(), 'sha256'), 'base64'),
+            COALESCE(u.password_hash, gen_salt('bf', 12))
+        ) = u.password_hash THEN u.user_id
+    END
     FROM (SELECT 1) AS probe
-    LEFT JOIN users u ON lower(u.email) = lower(p_email) AND u.is_active = TRUE
-    WHERE crypt(
-        encode(hmac(p_password, get_password_pepper(), 'sha256'), 'base64'),
-        COALESCE(u.password_hash, gen_salt('bf', 12))
-    ) = u.password_hash;
+    LEFT JOIN users u ON lower(u.email) = lower(p_email) AND u.is_active = TRUE;
 $$;
 
 -- Create a user
